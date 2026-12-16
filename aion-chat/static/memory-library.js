@@ -1,10 +1,10 @@
-/* One manager for both stores. Shared styles/theme/navigation come from common.js. */
+/* Single-companion memory library. */
 (() => {
   const el = id => document.getElementById(id);
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const params = new URLSearchParams(location.search);
-  const names = {main:'主AI', chatroom:'第二AI'};
-  const state = {store:params.get('store') === 'chatroom' || params.get('store') === 'second' ? 'chatroom' : 'main',
+  const names = {main:'AI'};
+  const state = {store:'main',
     view:params.get('view') === 'unresolved' ? 'unresolved' : 'memories', filter:['friend','unresolved'].includes(params.get('kind')) ? params.get('kind') : 'all', page:1, limit:20, total:0, items:[], selected:null, detail:null,
     pane:'source', sources:[], sourcePage:0, sourceTotal:0, sourceExact:true, sourceMore:false};
   let listRequest = 0, detailRequest = 0, sourceRequest = 0, dialogRequest = 0, searchTimer, dialogBusy = false, refreshPending = false;
@@ -17,12 +17,11 @@
   const day = ts => { const d = new Date((ts || Date.now()/1000)*1000); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
   const kindLabel = m => ({daily:'日常', long_term:'长期重要', friend:'朋友记忆'}[m.memory_kind] || '长期重要');
   const periodLabel = m => ({day:'日摘要',week:'周摘要',month:'月摘要',year:'年摘要',fact:'提炼事实'}[m.period_kind] || (m.is_atom ? '' : '压缩摘要'));
-  const sourceHref = m => `${m.id.startsWith('private:') ? '/chat?conv=' : '/chatroom?room='}${encodeURIComponent(m.window_id)}&msg=${encodeURIComponent(m.id.slice(m.id.indexOf(':')+1))}`;
+  const sourceHref = m => `/chat?conv=${encodeURIComponent(m.window_id)}&msg=${encodeURIComponent(m.id.slice(m.id.indexOf(':')+1))}`;
   function status(text) { el('status').textContent = text; }
   function notify(text) { el('toast').textContent = text; el('toast').hidden = false; clearTimeout(notify.timer); notify.timer = setTimeout(() => el('toast').hidden = true, 4000); }
 
   function renderControls() {
-    document.querySelectorAll('[data-store]').forEach(b => b.setAttribute('aria-pressed', b.dataset.store === state.store));
     document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-selected', b.dataset.view === state.view));
     el('viewHelp').textContent = state.view === 'atoms' ? '活跃与归档原文' : state.view === 'unresolved' || state.filter === 'unresolved' ? '含已归档的未完成记忆' : '当前参与召回';
     const filters = state.view === 'atoms' ? [['all','全部'],['active','活跃'],['cold','已归档']] : [['all','全部'],['daily','日常'],['long_term','长期重要'],['friend','朋友记忆'],...(state.view === 'memories' ? [['unresolved','当前未完成']] : [])];
@@ -181,7 +180,7 @@
     const editable = state.detail?.item.is_atom && !external;
     const outside = external ? `<details class="quote"><summary>外部平台来源记录</summary><p>${esc(state.detail.item.evidence_summary || '未保留原文')}</p></details>` : '';
     el('detailPane').innerHTML = outside + `<p class="note">${state.sourceExact ? '已关联的聊天原文' : '按时间范围／旧批次找到的候选原文，尚未确认逐条对应'} · ${state.sourceTotal} 条</p>` +
-      state.sources.map((m,i) => `<div class="quote ${m.selected ? '' : 'unselected'}"><label class="source-check">${editable ? `<input type="checkbox" data-source-index="${i}" aria-label="保留这条原文" ${m.selected ? 'checked' : ''}>` : ''}<div><div class="quote-head"><span>${esc(m.name)}</span><time>${esc(stamp(m.created_at))}</time></div><p>${esc(m.content || '（附件消息）')}</p></div></label>${m.window_id ? `<a class="source-jump" href="${esc(sourceHref(m))}" target="_top">打开对话 ↗</a>` : ''}</div>`).join('') +
+      state.sources.map((m,i) => `<div class="quote ${m.selected ? '' : 'unselected'}"><label class="source-check">${editable ? `<input type="checkbox" data-source-index="${i}" aria-label="保留这条原文" ${m.selected ? 'checked' : ''}>` : ''}<div><div class="quote-head"><span>${esc(m.name)}</span><time>${esc(stamp(m.created_at))}</time></div><p>${esc(m.content || '（附件消息）')}</p></div></label>${m.window_id && m.id.startsWith('private:') ? `<a class="source-jump" href="${esc(sourceHref(m))}" target="_top">打开对话 ↗</a>` : ''}</div>`).join('') +
       (!state.sources.length && !external ? '<p class="note">没有关联的聊天原文；手动新增的记忆也可以独立保存。</p>' : '') +
       `<div class="source-toolbar">${state.sourceMore ? '<button id="moreSources">加载更多原文</button>' : ''}${editable && state.sources.length ? `<button id="saveSources" ${state.sourceMore ? 'disabled' : ''}>保存原文筛选</button>` : ''}</div>${editable && state.sourceMore ? '<p class="note">加载全部原文后可保存筛选，避免遗漏尚未显示的记录。</p>' : ''}`;
     if (el('moreSources')) el('moreSources').onclick = () => loadSources(true);
@@ -318,14 +317,6 @@
     });
   }
   function resetView() { state.page = 1; closeDetail(); state.selected = null; state.detail = null; loadList(); }
-  // The preview called the companion "second"; production uses the existing backend store key.
-  document.querySelector('[data-store="second"]').dataset.store = 'chatroom';
-  document.querySelectorAll('[data-store]').forEach(b => b.onclick = () => {
-    if (state.store === b.dataset.store) return;
-    state.store = b.dataset.store;
-    params.set('store', state.store); history.replaceState(null, '', `${location.pathname}?${params}`);
-    status(''); resetView();
-  });
   document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { state.view = b.dataset.view; state.filter = 'all'; resetView(); });
   el('chips').onclick = e => { const b = e.target.closest('[data-filter]'); if (b) { state.filter = b.dataset.filter; resetView(); } };
   el('search').maxLength = 200;
@@ -380,13 +371,11 @@
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
     }
   });
-  // Read display names from their existing settings rather than freezing personal names in UI code.
-  Promise.allSettled([request('GET','/api/worldbook'),request('GET','/api/chatroom/config')]).then(([main,companion]) => {
-    if (main.status === 'fulfilled') names.main = main.value.ai_name || names.main;
-    if (companion.status === 'fulfilled') names.chatroom = companion.value.connor_name || names.chatroom;
-    el('mainName').textContent = names.main; el('secondName').textContent = names.chatroom;
-    document.querySelectorAll('.avatar').forEach((a,i) => a.textContent = (i ? names.chatroom : names.main).slice(0,1).toUpperCase());
-  });
+  request('GET','/api/worldbook').then(data => {
+    names.main = data.ai_name || names.main;
+    el('mainName').textContent = names.main;
+    document.querySelector('.store .avatar').textContent = names.main.slice(0,1).toUpperCase();
+  }).catch(() => { /* Keep the default label when settings are unavailable. */ });
   const onRefresh = () => {
     if (refreshBlocked() && !el('dialog').open) el('status').innerHTML = '有记忆更新 <button class="secondary" id="refreshLibrary">刷新列表</button>';
     return loadList({quiet:true});

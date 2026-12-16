@@ -2,7 +2,7 @@
 const ReadingCompanion = (() => {
   let options = {}, mounted = false, epoch = 0, annotationAbort = null, replyAbort = null;
   let currentBook = null, currentChIdx = 0, chapterData = null;
-  let aiName = 'AI', userName = '你', connorName = '另一位伴侣', askTarget = 'aion';
+let aiName = 'AI', userName = '你';
   const $ = id => id === 'readerContent' ? options.content?.() : document.getElementById(id);
   async function api(method, url, body) {
     const response = await fetch(url, {method, headers:{'Content-Type':'application/json'},
@@ -40,7 +40,7 @@ const ReadingCompanion = (() => {
 
 <!-- 选中文字浮动工具栏 -->
 <div class="sel-toolbar" id="selToolbar">
-  <button id="selAskAionBtn" onclick="ReadingCompanion.askAIAboutSelection('aion')">💬 问AI</button>
+  <button id="selAskAionBtn" onclick="ReadingCompanion.askAIAboutSelection()">💬 问AI</button>
 </div>
 
 <!-- 提问弹窗 -->
@@ -99,7 +99,7 @@ const ReadingCompanion = (() => {
     if (!changed && (isAnnotating || replySending || replyPreparing)) return;
     const same = !changed && JSON.stringify(chapterData) === JSON.stringify(data);
     currentBook = book; currentChIdx = index; chapterData = data;
-    aiName = data.ai_name || 'AI'; userName = data.user_name || '你'; connorName = data.connor_name || '另一位伴侣';
+  aiName = data.ai_name || 'AI'; userName = data.user_name || '你';
     renderSegmentStatus(data.chapter.segments_meta);
     if (!same) renderChapter(data);
   }
@@ -122,23 +122,17 @@ function renderChapter(data) {
   const content = $('readerContent');
   const ch = data.chapter;
   const annotations = data.annotations || {};
-  const connorAnnotations = data.connor_annotations || {};
   const summaries = data.summaries || [];
-  const connorSummaries = data.connor_summaries || [];
 
   // 直接使用后端生成的 HTML（已含 data-p 标记和图片）
   let html = ch.html_content || '';
 
-  // 为有批注的段落添加气泡（Aion + Connor）
-  const allAnnotatedPs = new Set([...Object.keys(annotations), ...Object.keys(connorAnnotations)]);
+  const allAnnotatedPs = Object.keys(annotations);
   for (const pIdx of allAnnotatedPs) {
     const marker = `data-p="${pIdx}"`;
     let bubbles = '';
     if (annotations[pIdx]) {
       bubbles += `<span class="anno-bubble" onclick="ReadingCompanion.showAnnotation(${pIdx},'aion')" title="${escHtml(aiName)}的批注"><img src="/public/AIIcon.png" alt=""></span>`;
-    }
-    if (connorAnnotations[pIdx]) {
-      bubbles += `<span class="anno-bubble connor" onclick="ReadingCompanion.showAnnotation(${pIdx},'connor')" title="${escHtml(connorName)}的批注"><img src="/public/codexicon.png" alt=""></span>`;
     }
     if (bubbles) {
       html = html.replace(
@@ -161,16 +155,6 @@ function renderChapter(data) {
       `$1${summaryBtn}`
     );
   }
-  for (const s of connorSummaries) {
-    const segMeta = segmentsMeta[s.segment_index];
-    if (!segMeta) continue;
-    const endP = segMeta.end_p;
-    const endMarker = `data-p="${endP}"`;
-    const summaryBtn = `<div style="text-align:center; margin:16px 0;"><button class="summary-btn" style="border-color:#5b8af7;color:#5b8af7;" onclick="ReadingCompanion.showSummary(${s.segment_index},'connor')">📋 ${escHtml(connorName)}读后感</button></div>`;
-    // 插在已有内容后面（data-p 可能已被替换添加了 Aion 的按钮，追加到 p 后）
-    const existingPattern = new RegExp(`(<p\\s+${endMarker}>.*?</p>(?:\\s*<div[^>]*>.*?</div>)*)`, 's');
-    html = html.replace(existingPattern, `$1${summaryBtn}`);
-  }
 
   content.innerHTML = html;
   applyHighlights(data.highlights || []);
@@ -178,12 +162,12 @@ function renderChapter(data) {
 }
 
 // ── 批注弹窗 ──
-function showAnnotation(pIdx, who) {
+function showAnnotation(pIdx) {
   if (!chapterData) return;
-  const annoMap = who === 'connor' ? (chapterData.connor_annotations || {}) : (chapterData.annotations || {});
+  const annoMap = chapterData.annotations || {};
   const anno = annoMap[pIdx];
   if (!anno) return;
-  const name = who === 'connor' ? connorName : aiName;
+  const name = aiName;
   const typeLabel = `【${name}】${anno.type || '批注'}`;
   $('annoPopupType').textContent = typeLabel;
 
@@ -270,12 +254,12 @@ function playMusicOnline(songId) {
   audio.play().catch(() => {});
 }
 
-function showSummary(segIdx, who) {
+function showSummary(segIdx) {
   if (!chapterData) return;
-  const summaryList = who === 'connor' ? (chapterData.connor_summaries || []) : (chapterData.summaries || []);
+  const summaryList = chapterData.summaries || [];
   const entry = summaryList.find(s => s.segment_index === segIdx);
   if (!entry) return;
-  const name = who === 'connor' ? connorName : aiName;
+  const name = aiName;
   $('annoPopupType').textContent = `📋 ${name}读后感`;
   $('annoPopupText').textContent = entry.summary;
   $('annoPopup').classList.add('show');
@@ -368,10 +352,6 @@ async function startAnnotateAll(segments, reread = false) {
           if (!msg.status || msg.status === 'done') doneCount++;
           // 合并 Aion 批注
           mergeAnnotations(msg.aion_annotations, msg.aion_summary, msg.segment_index);
-          // 合并 Connor 批注
-          if (msg.connor_annotations?.length || msg.connor_summary) {
-            mergeConnorAnnotations(msg.connor_annotations, msg.connor_summary, msg.segment_index);
-          }
           updateSegBlockStatus(msg.segment_index, msg.status || 'done');
           // 实时刷新阅读器内容
           renderChapter(chapterData);
@@ -556,9 +536,8 @@ function findHighlightInDOM(text) {
   return null;
 }
 
-function askAIAboutSelection(target) {
+function askAIAboutSelection() {
   if (!selectedText || !currentBook || replySending || replyPreparing) return;
-  askTarget = target || 'aion';
 
   // 如果 selectionchange 没捕获到位置信息，尝试从当前选区补捕
   if (!pendingHighlight) {
@@ -592,7 +571,7 @@ function askAIAboutSelection(target) {
   const quote = selectedText.length > 200 ? selectedText.slice(0, 200) + '...' : selectedText;
   $('askQuote').textContent = quote;
   $('askInput').value = '';
-  const targetLabel = askTarget === 'connor' ? connorName : askTarget === 'group' ? '群聊' : aiName;
+  const targetLabel = aiName;
   $('askPopup').classList.add('show');
   $('askInput').placeholder = `问${targetLabel}点什么？（可留空）`;
   $('askInput').focus();
@@ -608,25 +587,19 @@ function closeReplyPanel() {
 }
 
 let replyConvId = null;
-let replyConnorRoomId = null;
-let replyGroupRoomId = null;
 let replySending = false;
 let replyPreparing = false;
 let replyAionModel = null;   // Aion 使用的模型，从主聊天同步
 let activeReadingRef = null;
 
 // 渲染一条聊天气泡
-function renderChatBubble(role, content, who) {
+function renderChatBubble(role, content) {
   const isUser = role === 'user';
   let name, avatar, rowClass;
   if (isUser) {
     name = userName;
     avatar = '/public/UserIcon.png';
     rowClass = 'user';
-  } else if (who === 'connor') {
-    name = connorName;
-    avatar = '/public/codexicon.png';
-    rowClass = 'connor';
   } else {
     name = aiName;
     avatar = '/public/AIIcon.png';
@@ -649,10 +622,9 @@ function renderChatBubble(role, content, who) {
 // 加载最近聊天上下文并打开面板
 async function openReplyPanel() {
   const token = epoch;
-  const targetLabel = askTarget === 'connor' ? connorName : askTarget === 'group' ? '群聊' : aiName;
+  const targetLabel = aiName;
   $('replyTitle').textContent = `💬 ${targetLabel}`;
 
-  // 根据目标获取 room/conv ID
   // 获取主聊天当前使用的模型
   if (!replyAionModel) {
     try {
@@ -664,32 +636,10 @@ async function openReplyPanel() {
     } catch(e) {}
   }
 
-  if (askTarget === 'aion') {
     if (!replyConvId) {
       showToast('没有可用的对话，请先在聊天页创建一个');
       return false;
     }
-  } else {
-    // 获取 chatroom rooms
-    try {
-      const rooms = await api('GET', '/api/chatroom/rooms');
-      if (rooms) {
-        for (const r of rooms) {
-          if (r.type === 'connor_1v1' && !replyConnorRoomId) replyConnorRoomId = r.id;
-          if (r.type === 'group' && !replyGroupRoomId) replyGroupRoomId = r.id;
-        }
-      }
-    } catch(e) {}
-
-    if (askTarget === 'connor' && !replyConnorRoomId) {
-      showToast(`${connorName} 未接入，无法使用此功能`);
-      return false;
-    }
-    if (askTarget === 'group' && !replyGroupRoomId) {
-      showToast('群聊房间不存在，请先在聊天室创建');
-      return false;
-    }
-  }
 
   if (token !== epoch) return false;
   // 加载最近消息作为上下文
@@ -697,7 +647,6 @@ async function openReplyPanel() {
   msgs.innerHTML = '';
   try {
     let history = [];
-    if (askTarget === 'aion') {
       history = await api('GET', `/api/conversations/${replyConvId}/messages?limit=6`);
       if (token === epoch && history && history.length > 0) {
         const contextHtml = history
@@ -706,17 +655,6 @@ async function openReplyPanel() {
           .join('');
         msgs.innerHTML = contextHtml + '<div class="rc-divider">── 以上为最近聊天 ──</div>';
       }
-    } else {
-      const roomId = askTarget === 'connor' ? replyConnorRoomId : replyGroupRoomId;
-      const roomMsgs = await api('GET', `/api/chatroom/rooms/${roomId}/messages?limit=6`);
-      if (token === epoch && roomMsgs && roomMsgs.length > 0) {
-        const contextHtml = roomMsgs.map(m => {
-          const role = m.sender === 'user' ? 'user' : m.sender;
-          return renderChatBubble(role === 'user' ? 'user' : 'assistant', cleanAiDisplay(m.content), m.sender === 'connor' ? 'connor' : undefined);
-        }).join('');
-        msgs.innerHTML = contextHtml + '<div class="rc-divider">── 以上为最近聊天 ──</div>';
-      }
-    }
   } catch(e) {}
 
   if (token !== epoch) return false;
@@ -791,9 +729,7 @@ async function sendReplyMsg() {
   const text = input.value.trim();
   if (!text || !chapterData || replySending || replyPreparing) return;
   // 检查目标是否有效
-  if (askTarget === 'aion' && !replyConvId) return;
-  if (askTarget === 'connor' && !replyConnorRoomId) return;
-  if (askTarget === 'group' && !replyGroupRoomId) return;
+  if (!replyConvId) return;
   input.value = '';
   const readingRef = activeReadingRef
     && activeReadingRef.book_id === currentBook?.book_id
@@ -832,7 +768,7 @@ function renderAiBubbles(aiBody, displayText) {
 // 实际调用 send API 并流式渲染
 // skipUserBubble: 若为 true 则不再重复添加用户气泡（已由调用方添加）
 async function doSendInPanel(msgContent, skipUserBubble, highlightMeta, readingRef) {
-  const token = epoch, target = askTarget;
+  const token = epoch;
   replyAbort = new AbortController();
   replySending = true;
   $('replySendBtn').disabled = true;
@@ -845,10 +781,7 @@ async function doSendInPanel(msgContent, skipUserBubble, highlightMeta, readingR
   }
 
   let fullReply = '';
-  let connorReply = '';
 
-  if (askTarget === 'aion') {
-    // ── Aion 私聊模式 ──
     const aiRow = document.createElement('div');
     aiRow.className = 'rc-row assistant';
     aiRow.innerHTML = `
@@ -873,81 +806,10 @@ async function doSendInPanel(msgContent, skipUserBubble, highlightMeta, readingR
       if (token === epoch && e.name !== 'AbortError') _showError(aiBody, e.message);
     }
 
-  } else if (askTarget === 'connor') {
-    // ── Connor 1v1 模式 ──
-    const cRow = document.createElement('div');
-    cRow.className = 'rc-row connor';
-    cRow.innerHTML = `
-      <img class="rc-avatar" src="/public/codexicon.png" alt="">
-      <div class="rc-body">
-        <div class="rc-name">${escHtml(connorName)}</div>
-        <div class="rc-bubble thinking">正在思考...</div>
-      </div>`;
-    msgs.appendChild(cRow);
-    msgs.scrollTop = msgs.scrollHeight;
-    const cBody = cRow.querySelector('.rc-body');
-
-    try {
-      const connorPayload = { content: msgContent };
-      if (replyAionModel) connorPayload.model = replyAionModel;
-      if (readingRef) connorPayload.reading_ref = readingRef;
-      const resp = await fetch(`/api/chatroom/rooms/${replyConnorRoomId}/send`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: replyAbort.signal,
-        body: JSON.stringify(connorPayload)
-      });
-      fullReply = await _streamChatroomToBody(resp, null, cBody, msgs);
-    } catch(e) {
-      if (token === epoch && e.name !== 'AbortError') _showError(cBody, e.message);
-    }
-
-  } else {
-    // ── 群聊模式：两个 AI 都会回复 ──
-    const aRow = document.createElement('div');
-    aRow.className = 'rc-row assistant';
-    aRow.innerHTML = `
-      <img class="rc-avatar" src="/public/AIIcon.png" alt="">
-      <div class="rc-body">
-        <div class="rc-name">${escHtml(aiName)}</div>
-        <div class="rc-bubble thinking">正在思考...</div>
-      </div>`;
-    msgs.appendChild(aRow);
-    const aBody = aRow.querySelector('.rc-body');
-
-    const cRow = document.createElement('div');
-    cRow.className = 'rc-row connor';
-    cRow.innerHTML = `
-      <img class="rc-avatar" src="/public/codexicon.png" alt="">
-      <div class="rc-body">
-        <div class="rc-name">${escHtml(connorName)}</div>
-        <div class="rc-bubble thinking">等待中...</div>
-      </div>`;
-    msgs.appendChild(cRow);
-    const cBody = cRow.querySelector('.rc-body');
-    msgs.scrollTop = msgs.scrollHeight;
-
-    try {
-      const groupPayload = { content: msgContent };
-      if (replyAionModel) groupPayload.model = replyAionModel;
-      if (readingRef) groupPayload.reading_ref = readingRef;
-      const resp = await fetch(`/api/chatroom/rooms/${replyGroupRoomId}/send`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: replyAbort.signal,
-        body: JSON.stringify(groupPayload)
-      });
-      const results = await _streamChatroomToBody(resp, aBody, cBody, msgs);
-      fullReply = results.aion || '';
-      connorReply = results.connor || '';
-    } catch(e) {
-      if (token === epoch && e.name !== 'AbortError') _showError(aBody, e.message);
-    }
-  }
 
   if (token !== epoch) return;
   // AI 回复完成后，保存高亮
-  if (highlightMeta && highlightMeta.highlightInfo && (fullReply || connorReply) && currentBook?.book_id===highlightMeta.source.bookId && currentChIdx===highlightMeta.source.index && chapterData?.chapter.id===highlightMeta.source.chapterId) {
+  if (highlightMeta && highlightMeta.highlightInfo && fullReply && currentBook?.book_id===highlightMeta.source.bookId && currentChIdx===highlightMeta.source.index && chapterData?.chapter.id===highlightMeta.source.chapterId) {
     try {
       const hl = highlightMeta.highlightInfo;
       const res = await api('POST', `/api/books/${currentBook.book_id}/chapters/${currentChIdx}/highlights`, {
@@ -959,8 +821,7 @@ async function doSendInPanel(msgContent, skipUserBubble, highlightMeta, readingR
         end_offset: hl.end_offset,
         question: highlightMeta.question,
         answer: fullReply,
-        annotator: target,
-        connor_answer: connorReply
+        annotator: 'aion',
       });
       if (token === epoch && res && res.id) {
         // 将新高亮加入当前数据并立即应用
@@ -971,8 +832,7 @@ async function doSendInPanel(msgContent, skipUserBubble, highlightMeta, readingR
           end_p: hl.end_p, end_offset: hl.end_offset,
           question: highlightMeta.question,
           answer: fullReply,
-          annotator: target,
-          connor_answer: connorReply,
+          annotator: 'aion',
           created_at: Date.now() / 1000
         };
         if (!chapterData.highlights) chapterData.highlights = [];
@@ -1028,57 +888,6 @@ async function _streamToBody(resp, body, msgs) {
   return fullReply;
 }
 
-// 流式读取 chatroom SSE 并渲染到对应 body
-// aionBody 可为 null（Connor 1v1 时）
-async function _streamChatroomToBody(resp, aionBody, connorBody, msgs) {
-  if (!resp.ok) throw Error((await resp.json()).detail || '请求失败');
-  const reader = resp.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let aionReply = '';
-  let connorReply = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop();
-
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const raw = line.slice(6).trim();
-      if (!raw) continue;
-      let msg;
-      try { msg = JSON.parse(raw); } catch { continue; }
-
-      if (msg.type === 'aion_chunk' && aionBody) {
-        aionReply += msg.content;
-        renderAiBubbles(aionBody, cleanAiDisplay(aionReply));
-        msgs.scrollTop = msgs.scrollHeight;
-      } else if (msg.type === 'connor_chunk' && connorBody) {
-        connorReply += msg.content;
-        renderAiBubbles(connorBody, cleanAiDisplay(connorReply));
-        msgs.scrollTop = msgs.scrollHeight;
-      } else if (msg.type === 'connor_start' && connorBody) {
-        // Connor 开始回复，更新提示
-        const thinkBubble = connorBody.querySelector('.rc-bubble.thinking');
-        if (thinkBubble) thinkBubble.textContent = '正在思考...';
-      } else if (msg.type === 'aion_start' && aionBody) {
-        const thinkBubble = aionBody.querySelector('.rc-bubble.thinking');
-        if (thinkBubble) thinkBubble.textContent = '正在思考...';
-      } else if (msg.type === 'error') {
-        if (aionBody) _showError(aionBody, msg.message);
-        else if (connorBody) _showError(connorBody, msg.message);
-      }
-    }
-  }
-
-  // Connor 1v1 模式只返回 connorReply
-  if (!aionBody) return connorReply;
-  // 群聊返回两个
-  return { aion: aionReply, connor: connorReply };
-}
 
 function _showError(body, message) {
   body.querySelectorAll('.rc-bubble').forEach(e => e.remove());
@@ -1160,18 +969,7 @@ function showHighlightDetail(hlId) {
     : hl.selected_text;
   $('hlPopupQuestion').textContent = '💬 ' + hl.question;
 
-  // 根据 annotator 类型显示回复
-  let answerHtml = '';
-  const annotator = hl.annotator || 'aion';
-  if (annotator === 'group') {
-    if (hl.answer) answerHtml += `${aiName}：\n${hl.answer}\n\n`;
-    if (hl.connor_answer) answerHtml += `${connorName}：\n${hl.connor_answer}`;
-  } else if (annotator === 'connor') {
-    answerHtml = hl.answer || hl.connor_answer || '';
-  } else {
-    answerHtml = hl.answer || '';
-  }
-  $('hlPopupAnswer').innerHTML = escHtml(answerHtml).replace(/\n/g, '<br>');
+  $('hlPopupAnswer').innerHTML = escHtml(hl.answer || '').replace(/\n/g, '<br>');
   $('hlPopup').classList.add('show');
 }
 
