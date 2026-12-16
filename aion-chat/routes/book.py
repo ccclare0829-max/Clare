@@ -736,7 +736,6 @@ async def annotate_all_segments(book_id: str, ch_idx: int, body: AnnotateAllRequ
                             annotate_text = build_annotate_text(paragraphs, start_p, end_p, seg)
                             prev = await _get_prev_summaries(book_id, ch_idx, limit=3)
                             context = await _get_chat_context_merged(limit=15)
-                            names = {'aion': wb.get('ai_name', 'AI')}
 
                             if 'aion' in missing:
                                 try:
@@ -763,7 +762,7 @@ async def annotate_all_segments(book_id: str, ch_idx: int, body: AnnotateAllRequ
 
                         else:
                             complete = True
-                        # A temporarily unavailable companion may still have a pending reread.
+
                         status = 'done' if complete and 'aion' in results else 'partial'
                         if not await _update_segment_status(book_id, ch_idx, seg_idx, status, expected_chapter_id=chapter['id'], pending_annotators=[]):
                             raise RuntimeError('章节已更新，请重新打开本章')
