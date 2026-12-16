@@ -1234,10 +1234,8 @@ class ScheduleManager:
         web_attachments = []
         allow_web_card = is_capability_enabled('web_cards')
 
-        peer_reply = WakePeerReply()
-
         def reply_stream():
-            return prose_chunks(peer_reply.public_stream(content_stream()), web_attachments, enabled=allow_web_card, model_key=debug_model_key)
+            return prose_chunks(content_stream(), web_attachments, enabled=allow_web_card, model_key=debug_model_key)
 
         if use_realtime_wakeup:
             transport_outcome = await _consume_background_realtime_stream(
@@ -1254,7 +1252,6 @@ class ScheduleManager:
                 WebCommandStreamFilter(),
                 monitor_tts,
             )
-        await peer_reply.dispatch(sender, f"schedule:{sid}:{sender}", stream_result, usage_meta)
         full_text = stream_result.committed_text
         has_error = stream_result.stop_reason is not None
         error_text = stream_result.diagnostic_error or stream_result.stop_reason
