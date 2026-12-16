@@ -300,7 +300,7 @@ async def compression_preview(
     *,
     now_ts: float | None = None,
 ) -> dict:
-    target = target if target in {"main", "chatroom"} else "main"
+    target = "main"
     if level not in LEVELS:
         raise ValueError("Unsupported compression level.")
     await ensure_calendar_compression_schema()
@@ -530,7 +530,7 @@ async def _read_completed_batches(*, since: float = 0, target: str | None = None
 
 
 async def list_compression_history(target: str, *, limit: int = 20, offset: int = 0) -> dict:
-    target = target if target in {"main", "chatroom"} else "main"
+    target = "main"
     limit, offset = max(1, min(limit, 100)), max(0, offset)
     rows = await _read_completed_batches(target=target, limit=limit + 1, offset=offset)
     return {"items": [_compression_record(row) for row in rows[:limit]], "has_more": len(rows) > limit}
@@ -641,12 +641,12 @@ def _chunks(items: list[dict], size: int) -> Iterable[list[dict]]:
 
 async def resolve_source_memories(target: str, memory_id: str, *, max_nodes: int = 500) -> list[dict]:
     """Return original records; legacy batch ancestry is explicitly approximate."""
-    if target not in {"main", "chatroom"}:
-        raise ValueError("Unsupported memory store")
+    if target != "main":
+        raise ValueError("Only the main memory store is available")
     pending = [(str(memory_id), True)]
     visited = set()
     originals = []
-    table = "memories" if target == "main" else "chatroom_memories"
+    table = "memories"
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         while pending and len(visited) < max_nodes:
@@ -655,7 +655,7 @@ async def resolve_source_memories(target: str, memory_id: str, *, max_nodes: int
                 continue
             visited.add(current_id)
             cur = await db.execute(
-                f"SELECT * FROM {table} WHERE id=?" + (" AND scope='connor'" if target == "chatroom" else ""),
+                f"SELECT * FROM {table} WHERE id=?",
                 (current_id,),
             )
             row = await cur.fetchone()
@@ -801,7 +801,7 @@ async def run_calendar_compression(
     now_ts: float | None = None,
     progress_callback=None,
 ) -> dict:
-    target = target if target in {"main", "chatroom"} else "main"
+    target = "main"
     # Manual requests and scheduled jobs must re-check candidates under one lock.
     lock = _RUN_LOCKS.setdefault(target, asyncio.Lock())
     async with lock:
@@ -818,7 +818,7 @@ async def _run_calendar_compression(
     now_ts: float | None = None,
     progress_callback=None,
 ) -> dict:
-    target = target if target in {"main", "chatroom"} else "main"
+    target = "main"
     if level not in LEVELS:
         return {"ok": False, "reason": "invalid_level", "message": "不支持的压缩层级。"}
     if model_key not in MODELS or is_model_deprecated(model_key):
@@ -1119,7 +1119,7 @@ async def create_calendar_compression_job(
     level: str,
     model_key: str,
 ) -> dict:
-    target = target if target in {"main", "chatroom"} else "main"
+    target = "main"
     if level not in LEVELS:
         return {"ok": False, "reason": "invalid_level", "message": "不支持的压缩层级。"}
     if model_key not in MODELS or is_model_deprecated(model_key):
@@ -1229,7 +1229,7 @@ async def get_calendar_compression_job(job_id: str) -> dict | None:
 
 async def list_latest_calendar_compression_jobs(target: str) -> dict[str, dict]:
     await ensure_calendar_compression_schema()
-    target = target if target in {"main", "chatroom"} else "main"
+    target = "main"
     result = {}
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
