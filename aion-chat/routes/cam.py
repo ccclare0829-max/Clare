@@ -13,6 +13,7 @@ from config import (
     SCREENSHOTS_DIR,
     MONITOR_LOGS_DIR,
     normalize_camera_wake_mode,
+    load_worldbook,
     save_cam_config,
 )
 from camera import cam, detect_cameras, read_monitor_logs
@@ -48,11 +49,7 @@ async def cam_status():
     if cam.monitoring and cam._next_capture_at > 0:
         remaining = max(0, cam._next_capture_at - time.time())
     phone_status = phone_camera.status()
-    try:
-        from chatroom import get_chatroom_names
-        _, ai_name, connor_name = get_chatroom_names()
-    except Exception:
-        ai_name, connor_name = "AI", "第二AI"
+    ai_name = load_worldbook().get("ai_name") or "AI"
     return {
         "camera_open": cam.running,
         "monitoring": cam.monitoring,
@@ -72,7 +69,6 @@ async def cam_status():
         "next_capture_in": round(remaining),
         "wake_mode": normalize_camera_wake_mode(cam.cfg.get("wake_mode")),
         "ai_name": ai_name,
-        "connor_name": connor_name,
     }
 
 @router.post("/api/cam/open")
