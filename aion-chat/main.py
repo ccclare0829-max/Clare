@@ -145,15 +145,6 @@ async def _auto_digest_loop():
                 row = await cur.fetchone()
                 if row:
                     latest_ts = max(latest_ts, row["created_at"])
-                cur = await db.execute(
-                    "SELECT m.created_at FROM chatroom_messages m "
-                    "JOIN chatroom_rooms r ON r.id = m.room_id "
-                    "WHERE r.type='peer_dm' "
-                    "ORDER BY m.created_at DESC LIMIT 1"
-                )
-                row = await cur.fetchone()
-                if row:
-                    latest_ts = max(latest_ts, row["created_at"])
             if latest_ts == 0:
                 continue
             elapsed = _time.time() - latest_ts
@@ -225,8 +216,6 @@ async def lifespan(app: FastAPI):
         print(f"[PCDisplay] ❌ 启动异常: {e}")
     # 自动记忆总结定时任务
     digest_task = asyncio.create_task(_auto_digest_loop())
-    from peer_dm import resume_pending, stop as stop_peer_dm
-    await resume_pending()
     compression_task = asyncio.create_task(auto_calendar_compression_loop())
     persona_evolution_task = asyncio.create_task(main_ai_persona_evolution_loop())
     idle_autonomy_mgr.start()
@@ -244,7 +233,6 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        await stop_peer_dm()
         await shutdown_antigravity_acp()
         agy_update_task.cancel()
         from sentinel_dispatch import stop as stop_sentinel_dispatch

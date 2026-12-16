@@ -19,14 +19,11 @@ _NEXT_CHAT_RE = re.compile(
     r"[\[［]\s*NEXT_CHAT\s*[:：]\s*([^\]］]+?)\s*[\]］]",
     re.IGNORECASE,
 )
-_SETTING_KEYS = {
-    "aion": "proactive_companionship_aion_enabled",
-    "connor": "proactive_companionship_connor_enabled",
-}
+_SETTING_KEYS = {"aion": "proactive_companionship_aion_enabled"}
 
 
 def _actor_id(actor: str | None) -> str:
-    return "connor" if str(actor or "").strip().lower() == "connor" else "aion"
+    return "aion"
 
 
 def is_proactive_enabled(actor: str) -> bool:
@@ -83,10 +80,6 @@ def _message_actor(event: dict) -> str | None:
             return "user"
         if role == "assistant":
             return "aion"
-    if event.get("type") == "chatroom_msg_created":
-        sender = str(data.get("sender") or "").lower()
-        if sender in ("user", "aion", "connor"):
-            return sender
     return None
 
 
@@ -162,21 +155,21 @@ async def claim_proactive_timer(schedule_id: str) -> bool:
 
 
 async def proactive_status_payload() -> dict:
-    from chatroom import get_chatroom_names
+    from config import load_worldbook
 
-    _user_name, ai_name, connor_name = get_chatroom_names()
+    ai_name = (load_worldbook().get("ai_name") or "AI").strip() or "AI"
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
             "SELECT origin, trigger_at FROM schedules "
-            "WHERE type=? AND status='active' ORDER BY trigger_at",
+            "WHERE type=? AND status='active' AND origin='aion' ORDER BY trigger_at",
             (PROACTIVE_TYPE,),
         )
         timers = {row["origin"]: row["trigger_at"] for row in await cur.fetchall()}
 
     now = time.time()
     roles = []
-    for actor, name in (("aion", ai_name), ("connor", connor_name)):
+    for actor, name in (("aion", ai_name),):
         next_at = timers.get(actor, "")
         remaining = None
         if next_at:

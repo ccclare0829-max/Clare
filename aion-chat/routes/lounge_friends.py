@@ -11,8 +11,7 @@ from typing import AsyncContextManager, Callable
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
-from chatroom import get_chatroom_names
-from config import DATA_DIR
+from config import DATA_DIR, load_worldbook
 from database import get_db
 from lounge_friends import LoungeFriend, LoungeFriendStore
 from lounge_receptions import LoungeReceptionHistory, RECEPTION_PREFIX
@@ -73,12 +72,10 @@ friend_store = LoungeFriendStore(DATA_DIR / "lounge_friends.json")
 
 
 def configured_actors() -> list[dict[str, str]]:
-    """Return the two existing local actor routes with live configured names."""
-    _user_name, primary_name, companion_name = get_chatroom_names()
-    return [
-        {"id": "aion", "display_name": primary_name},
-        {"id": "connor", "display_name": companion_name},
-    ]
+    """Expose the single companion identity used by this installation."""
+    worldbook = load_worldbook()
+    name = (worldbook.get("ai_name") or "AI").strip() or "AI"
+    return [{"id": "aion", "display_name": name}]
 
 
 @asynccontextmanager

@@ -48,8 +48,6 @@ from proactive_companionship import (
 from safe_live_stream import consume_safe_live_stream
 from realtime_stream_transport import RealtimeTransportOutcome, consume_realtime_transport
 from autonomy_state import autonomy_prompt_text
-from peer_dm import PEER_DM_HINT
-from peer_dm_wake import WakePeerReply
 from wechat_bridge import (
     dispatch_wechat_message,
     process_wechat_outbound_commands,
@@ -817,7 +815,6 @@ class ScheduleManager:
                 trigger_message["attachments"] = [checkpoint_phone_attachment]
             messages = prefix + mem_inject + history + [trigger_message]
 
-        messages[-1]["content"] += "\n" + PEER_DM_HINT
         from app_supervision_ai import inject_app_supervision_context
         inject_app_supervision_context(messages)
 
@@ -882,10 +879,8 @@ class ScheduleManager:
         web_attachments = []
         allow_web_card = is_capability_enabled('web_cards')
 
-        peer_reply = WakePeerReply()
-
         def reply_stream():
-            return prose_chunks(peer_reply.public_stream(content_stream()), web_attachments, enabled=allow_web_card, model_key=debug_model_key)
+            return prose_chunks(content_stream(), web_attachments, enabled=allow_web_card, model_key=debug_model_key)
 
         if use_realtime_wakeup:
             transport_outcome = await _consume_background_realtime_stream(
@@ -902,7 +897,6 @@ class ScheduleManager:
                 WebCommandStreamFilter(),
                 alarm_tts,
             )
-        await peer_reply.dispatch(sender, f"schedule:{sid}:{sender}", stream_result, usage_meta)
         full_text = stream_result.committed_text
         has_error = stream_result.stop_reason is not None
         error_text = stream_result.diagnostic_error or stream_result.stop_reason
@@ -1079,7 +1073,6 @@ class ScheduleManager:
             trigger_prompt += f"\n请根据画面内容、设备活动动态、心率摘要和之前的对话上下文，自然地回应。"
         else:
             trigger_prompt += f"\n请根据设备活动动态、心率摘要和之前的对话上下文，自然地回应。"
-        trigger_prompt += "\n" + PEER_DM_HINT
 
         # 根据来源构建不同的上下文
         if origin == "connor" and is_chatroom:

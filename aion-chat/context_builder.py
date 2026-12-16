@@ -102,9 +102,7 @@ def extract_image_command(text: str) -> tuple[str, str, bool]:
 
 def strip_tool_commands(text: str) -> str:
     """从文本中移除所有工具指令标记，返回干净文本（用于 TTS 和保存）"""
-    if "[伙伴私聊" in text:
-        from peer_dm import extract_peer_dm
-        text, _ = extract_peer_dm(text)
+    text = re.sub(r"\[伙伴私聊\s*[：:][^\]]*\]", "", text)
     text = strip_drawings(text)
     for pat in _ALL_CMD_PATTERNS:
         text = pat.sub("", text)
@@ -853,7 +851,7 @@ def _merged_timeline_sources(
         sources.append((
             "private", "role", "FROM messages", conditions, params,
         ))
-    room_sources = [("group", "group"), ("peer_dm", "peer_dm")]
+    room_sources = [("group", "group")]
     if who == "connor":
         room_sources.append(("private", "connor_1v1"))
     created_at = timeline_created_at_sql("m.sender", "m.")
@@ -1107,8 +1105,6 @@ def render_merged_timeline(
             "不要输出说话人标签，也不要替其他人续写。"
         ),
     }]
-    if "peer_dm" in sources:
-        history[0]["content"] += f"{ai_name}与{connor_name}私聊时只有双方在场，和{user_name}说话时请记得哪些事已经告诉过对方。"
     current_source = None
     pending_scene_marker = ""   # 待并入下一条消息内容的场景切换提示
 

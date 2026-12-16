@@ -22,8 +22,6 @@ from memory import recall_memories, format_recalled_memories_for_prompt
 from tts import TTSStreamer
 from web_search import WebCommandStreamFilter
 from phone_camera import phone_camera
-from peer_dm import PEER_DM_HINT
-from peer_dm_wake import WakePeerReply
 
 
 SENTINEL_WAKE_TARGETS = {"main_ai"}
@@ -1643,7 +1641,6 @@ class CameraMonitor:
             "只用你自己的口吻回复，不要续写、复述或模仿历史里的 [其他角色名]:、[Assistant]、[User] 等角色标签，"
             "也不要替 其他角色 发言。"
         )
-        core_parts.append(PEER_DM_HINT)
         # 注入位置和天气信息
         try:
             from location import format_location_for_prompt
@@ -1732,16 +1729,14 @@ class CameraMonitor:
                     continue
                 yield chunk
 
-        peer_reply = WakePeerReply()
         transport_outcome = await _consume_background_realtime_stream(
-            lambda: peer_reply.public_stream(content_stream()),
+            content_stream,
             model_key=model_key,
             tts_streamer=core_tts,
         )
         if transport_outcome.manual_retry_required:
             return
         stream_result = transport_outcome.result
-        await peer_reply.dispatch("aion", f"patrol:{wake_id or screenshot_filename}:aion", stream_result, usage_meta)
         full_text = stream_result.committed_text
         has_error = stream_result.stop_reason is not None
         error_text = stream_result.diagnostic_error or stream_result.stop_reason
