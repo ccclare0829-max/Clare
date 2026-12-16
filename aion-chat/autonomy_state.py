@@ -16,7 +16,8 @@ import aiosqlite
 from config import DB_PATH, load_worldbook
 
 
-ACTOR_IDS = ("aion",)
+ACTOR_IDS = ("aion", "connor")
+ACTIVE_ACTOR_IDS = ("aion",)
 MIN_INTERVAL_MINUTES = 5
 MAX_INTERVAL_MINUTES = 24 * 60
 CHAT_QUIET_MINUTES = 15
@@ -24,6 +25,8 @@ MAX_STATE_CHARS = 800
 ACTION_IDS = (
     "rest",
     "private_chat",
+    "role_chat",
+    "peer_dm",
     "billiards_play",
     "home_dynamics",
     "memory_browse",
@@ -721,7 +724,7 @@ async def autonomy_status_payload() -> dict:
     names = {"aion": worldbook.get("ai_name") or "AI"}
     roles = []
     now = time.time()
-    for actor in ACTOR_IDS:
+    for actor in ACTIVE_ACTOR_IDS:
         cfg = await get_actor_config(actor)
         wake_at = cfg.get("next_wake_at")
         roles.append({
