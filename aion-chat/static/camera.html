@@ -153,12 +153,10 @@
         <label for="camWakeMode2">需要联系时唤醒谁</label>
         <select id="camWakeMode2" onchange="camWakeModeChanged()">
           <option value="aion" id="camWakeAionOption">主 AI</option>
-          <option value="connor" id="camWakeConnorOption">第二 AI</option>
-          <option value="smart">✨ 智能唤醒</option>
         </select>
       </div>
       <div class="cam-smart-note" id="camSmartDispatchNote" style="display:none">
-        哨兵会根据事件、对话和近期互动，决定唤醒一位或两位。
+        哨兵会根据事件和近期互动，决定是否唤醒叙白。
       </div>
       <div class="cam-settings-grid">
         <div class="cam-field">
@@ -291,7 +289,6 @@ async function syncCamModalState() {
     $("camMaxKeep2").value = status.max_screenshots;
     $("includePcScreenToggle2").checked = !!status.include_pc_screen;
     $("camWakeAionOption").textContent = status.ai_name || "主 AI";
-    $("camWakeConnorOption").textContent = status.connor_name || "第二 AI";
     $("camWakeMode2").value = status.wake_mode || "aion";
     updateSmartDispatchNote();
     $("quietHoursToggle2").checked = status.quiet_hours_enabled || false;
