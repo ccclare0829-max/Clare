@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
 
 
 class ScheduleWeChatBridgeTests(unittest.IsolatedAsyncioTestCase):
-    async def test_background_chatroom_reply_creates_monitor_and_hides_command(self):
+    async def test_retired_chatroom_reply_does_not_create_monitor(self):
         import schedule
 
         tempdir = tempfile.TemporaryDirectory()
@@ -49,7 +49,7 @@ class ScheduleWeChatBridgeTests(unittest.IsolatedAsyncioTestCase):
              patch.object(schedule, "process_hug_pillow_commands", passthrough), \
              patch("app_supervision_ai.queue_app_supervision_reply_command", no_supervision), \
              patch("app_supervision_ai.broadcast_app_supervision_command", AsyncMock()):
-            cleaned = await schedule._process_background_reply_commands(
+            await schedule._process_background_reply_commands(
                 "先吃正餐。[Monitor:2030-08-07T12:35|确认已经吃午饭]",
                 target={"type": "chatroom", "room_id": "room-1"},
                 conv_id=None,
@@ -64,11 +64,7 @@ class ScheduleWeChatBridgeTests(unittest.IsolatedAsyncioTestCase):
                 )
             ).fetchone()
 
-        self.assertEqual(cleaned, "先吃正餐。")
-        self.assertEqual(
-            row,
-            ("monitor", "2030-08-07 12:35", "确认已经吃午饭", "connor", "room-1"),
-        )
+        self.assertIsNone(row)
 
     async def test_background_chatroom_reply_processes_wechat_command(self):
         import schedule

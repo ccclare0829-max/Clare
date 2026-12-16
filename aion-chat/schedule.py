@@ -10,7 +10,7 @@ from datetime import datetime
 
 import aiosqlite
 
-from config import DB_PATH, DEFAULT_MODEL, MODELS, load_worldbook, SETTINGS, resolve_model_transport_mode
+from config import DB_PATH, DEFAULT_MODEL, load_worldbook, SETTINGS, resolve_model_transport_mode
 from database import get_db
 from active_window_state import last_user_private_conversation
 from ws import manager
@@ -178,12 +178,8 @@ def _new_background_meta() -> dict:
     return dict(BACKGROUND_CLI_META)
 
 
-def _load_connor_stream_runtime():
-    """Resolve Connor's route-owned model stream without creating an import cycle."""
-    from chatroom import load_chatroom_config
-    from routes.chatroom import _resolve_connor_model, _stream_connor_model
-
-    return _resolve_connor_model, _stream_connor_model, load_chatroom_config
+# Keep legacy rows intact without dispatching their timers or adding them to prompts.
+PRIMARY_SCHEDULE_SQL = "lower(trim(coalesce(origin, ''))) != 'connor'"
 
 
 async def _broadcast_trigger_debug(
@@ -211,17 +207,7 @@ async def _broadcast_trigger_debug(
     await manager.broadcast({"type": "debug", "data": debug_data})
 
 
-def _tts_voice_for_target(is_chatroom: bool, sender: str) -> str:
-    if is_chatroom:
-        try:
-            from chatroom import load_chatroom_config
-            cfg = load_chatroom_config()
-        except Exception:
-            return ""
-        if not cfg.get("tts_enabled"):
-            return ""
-        key = "tts_aion_voice" if sender == "aion" else "tts_connor_voice"
-        return (cfg.get(key) or "").strip()
+def _private_tts_voice() -> str:
     if not manager.any_tts_enabled():
         return ""
     return (manager.get_tts_voice() or "").strip()
@@ -365,17 +351,17 @@ class ScheduleManager:
         async with aiosqlite.connect(DB_PATH) as db:
             db.row_factory = aiosqlite.Row
             cur = await db.execute(
-                "SELECT * FROM schedules WHERE status='active' AND type='alarm' AND trigger_at <= ?",
+                f"SELECT * FROM schedules WHERE status='active' AND {PRIMARY_SCHEDULE_SQL} AND type='alarm' AND trigger_at <= ?",
                 (now_iso,),
             )
             due_alarms = [dict(r) for r in await cur.fetchall()]
             cur = await db.execute(
-                "SELECT * FROM schedules WHERE status='active' AND type='monitor' AND trigger_at <= ?",
+                f"SELECT * FROM schedules WHERE status='active' AND {PRIMARY_SCHEDULE_SQL} AND type='monitor' AND trigger_at <= ?",
                 (now_iso,),
             )
             due_monitors = [dict(r) for r in await cur.fetchall()]
             cur = await db.execute(
-                "SELECT * FROM schedules WHERE status='active' AND type=? AND trigger_at <= ?",
+                f"SELECT * FROM schedules WHERE status='active' AND {PRIMARY_SCHEDULE_SQL} AND type=? AND trigger_at <= ?",
                 (PROACTIVE_TYPE, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
             )
             due_proactive = [dict(r) for r in await cur.fetchall()]
@@ -386,35 +372,6 @@ class ScheduleManager:
         for item in due_proactive:
             await self._fire_monitor(item)
 
-    def _resolve_target(self, item: dict) -> dict:
-        """根据日程来源和用户最后活跃窗口，确定响应目标。
-        返回:
-          {"type": "private", "conv_id": ...}
-          或 {"type": "chatroom", "room_id": ...}
-        """
-        origin = item.get("origin", "aion")
-        if origin == "connor":
-            room_id = manager.get_connor_last_active()
-            if room_id:
-                return {"type": "chatroom", "room_id": room_id}
-            # Connor 侧没有活跃记录，回退到创建时的 room_id
-            origin_room = item.get("origin_room_id", "")
-            if origin_room:
-                return {"type": "chatroom", "room_id": origin_room}
-            return {"type": "private"}
-
-        else:  # aion
-            last = manager.get_aion_last_active()
-            if last and last.startswith("chatroom:"):
-                return {"type": "chatroom", "room_id": last.split(":", 1)[1]}
-            if last == "private":
-                return {"type": "private"}
-            # Aion 侧没有活跃记录，回退到创建时的 room_id
-            origin_room = item.get("origin_room_id", "")
-            if origin_room:
-                return {"type": "chatroom", "room_id": origin_room}
-            return {"type": "private"}
-
     async def fire_app_supervision_checkpoint(
         self,
         group: dict,
@@ -423,7 +380,9 @@ class ScheduleManager:
         checkpoint_minutes: int,
     ) -> None:
         display_name = str(group.get("displayName") or group.get("groupId") or "应用")
-        role_id = "connor" if group.get("roleId") == "connor" else "aion"
+        if str(group.get("roleId") or "").strip().lower() == "connor":
+            return
+        role_id = "aion"
         role_name = get_schedule_origin_name(role_id)
         minutes = int(checkpoint_minutes)
         capture_requested_at = time.time()
@@ -534,80 +493,10 @@ class ScheduleManager:
         from routes.files import export_conversation
         await export_conversation(conv_id)
 
-    async def _save_to_chatroom(
-        self,
-        room_id: str,
-        sender: str,
-        sys_content: str,
-        ai_text: str,
-        ai_msg_id: str,
-        att_json: str,
-        music_atts: list,
-        reasoning_content: str = "",
-        system_atts: list | None = None,
-        model_key: str = "",
-    ):
-        """将系统消息和 AI 回复保存到聊天室（群聊/Connor 私聊）"""
-        system_atts = list(system_atts or [])
-        if sys_content:
-            if ai_msg_id and not any(
-                isinstance(item, dict)
-                and item.get("type") == "system_notice_order"
-                and item.get("before_msg_id")
-                for item in system_atts
-            ):
-                system_atts.append({
-                    "type": "system_notice_order",
-                    "before_msg_id": ai_msg_id,
-                })
-            now = time.time()
-            sys_msg_id = f"cm_{int(now*1000)}_sys"
-            system_att_json = (
-                json.dumps(system_atts, ensure_ascii=False) if system_atts else "[]"
-            )
-            async with get_db() as db:
-                await db.execute(
-                    "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-                    (
-                        sys_msg_id,
-                        room_id,
-                        "system",
-                        sys_content,
-                        now,
-                        system_att_json,
-                    ),
-                )
-                await db.commit()
-            sys_msg = {"id": sys_msg_id, "room_id": room_id, "sender": "system",
-                       "content": sys_content, "created_at": now,
-                       "attachments": system_atts}
-            await manager.broadcast({"type": "chatroom_msg_created", "data": sys_msg})
-
-        now2 = time.time()
-        music_atts = await with_band_vibration_attachment(ai_msg_id, music_atts)
-        att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
-        async with get_db() as db:
-            col_cur = await db.execute("PRAGMA table_info(chatroom_messages)")
-            cols = {r[1] for r in await col_cur.fetchall()}
-            if ("model_key" in cols) or (not cols and model_key):
-                await db.execute(
-                    "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments, reasoning_content, model_key) VALUES (?,?,?,?,?,?,?,?)",
-                    (ai_msg_id, room_id, sender, ai_text, now2, att_json, reasoning_content, model_key or ""),
-                )
-            else:
-                await db.execute(
-                    "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
-                    (ai_msg_id, room_id, sender, ai_text, now2, att_json, reasoning_content),
-                )
-            await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now2, room_id))
-            await db.commit()
-        ai_msg = {"id": ai_msg_id, "room_id": room_id, "sender": sender,
-                  "content": ai_text, "created_at": now2, "attachments": music_atts,
-                  "reasoning_content": reasoning_content, "model_key": model_key or ""}
-        await manager.broadcast({"type": "chatroom_msg_created", "data": ai_msg}, expressive_autoplay=True)
-
     # ── 触发闹铃 ─────────────────────────────────
     async def _fire_alarm(self, item: dict):
+        if str(item.get("origin") or "").strip().lower() == "connor":
+            return
         sid = item["id"]
         content = item["content"]
         trigger_at = item["trigger_at"]
@@ -641,9 +530,9 @@ class ScheduleManager:
             await manager.broadcast({"type": "schedule_changed"})
 
         # ── 确定响应目标 ──
-        target = self._resolve_target(item)
-        is_chatroom = target["type"] == "chatroom"
-        sender = "connor" if origin == "connor" else "aion"
+        target = {"type": "private"}
+        is_chatroom = False
+        sender = "aion"
 
         # ── 组装 Prompt 调用 Core（与 camera._call_core 一致） ──
         wb = load_worldbook()
@@ -665,155 +554,94 @@ class ScheduleManager:
             conv_id = conv["id"]
             model_key = conv["model"] or DEFAULT_MODEL
 
-        # 聊天室来源的闹铃，优先用聊天室配置的 Aion 模型
-        if is_chatroom and origin != "connor":
-            from chatroom import load_chatroom_config as _lcc
-            _cr_model = _lcc().get("aion_model", "").strip()
-            if _cr_model:
-                model_key = _cr_model
-
-        # 根据来源构建不同的上下文
         debug_recalled = []
-        if origin == "connor" and is_chatroom:
-            # Connor 来源 → 用 Connor 的上下文
-            from chatroom import build_connor_group_context, build_connor_1v1_context
-            room_id = target["room_id"]
-            async with get_db() as db:
-                db.row_factory = aiosqlite.Row
-                cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
-                room = await cur.fetchone()
-            if not room:
-                return
-            room = dict(room)
-            room_type = room.get("type", "group")
+        from context_builder import fetch_merged_timeline, render_merged_timeline
+        merged = await fetch_merged_timeline("aion", 20, conv_id=conv_id)
+        history = render_merged_timeline(
+            merged,
+            "aion",
+            include_image_attachments=False,
+        )
 
-            if room_type == "connor_1v1":
-                messages_ctx, _ = await build_connor_1v1_context(
-                    room_id,
-                    [],
-                    query_text=content,
-                    include_image_attachments=False,
-                    include_web_cards=is_proactive,
-                )
-            else:
-                messages_ctx, _ = await build_connor_group_context(
-                    room_id,
-                    [],
-                    query_text=content,
-                    include_image_attachments=False,
-                    include_web_cards=is_proactive,
-                )
+        prefix = []
+        if wb.get("ai_persona"):
+            prefix.append({"role": "user", "content": f"[系统设定 - {ai_name}人设]\n{wb['ai_persona']}"})
+            prefix.append({"role": "assistant", "content": "收到，我会按照设定扮演角色。"})
+        if wb.get("user_persona"):
+            prefix.append({"role": "user", "content": f"[系统设定 - {user_name}信息]\n{wb['user_persona']}"})
+            prefix.append({"role": "assistant", "content": "收到，我会记住你的信息。"})
 
-            now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
-            if is_proactive:
-                trigger_prompt = (
-                    f"[主动陪伴触发]\n截至当前 {now_str}，这段时间没有新的对话消息。"
-                    f"请结合最新上下文，自然地主动和【{user_name}】继续聊下去。"
-                )
-            else:
-                trigger_prompt = (
-                    f"{'[应用使用检查点触发]' if is_app_checkpoint else '[日程闹铃触发]'}\n"
-                    f"日程内容：{trigger_at} — {content}\n"
-                    f"现在时间已经到了（当前 {now_str}），请提醒【{user_name}】。"
-                    f"{heart_rate_block}"
-                )
-            if checkpoint_phone_attachment:
-                trigger_prompt += "\n系统附带了本次检查点刚刚截取的手机屏幕，请结合画面判断。"
-            elif is_app_checkpoint:
-                trigger_prompt += "\n本次手机屏幕未能在等待时间内取得，请根据应用状态和对话继续判断。"
-            messages_ctx.append({"role": "user", "content": trigger_prompt})
-            if checkpoint_phone_attachment:
-                messages_ctx[-1]["attachments"] = [checkpoint_phone_attachment]
-            messages = messages_ctx
-        else:
-            # Aion 来源 → 沿用原有逻辑
-            from context_builder import fetch_merged_timeline, render_merged_timeline
-            merged = await fetch_merged_timeline("aion", 20, conv_id=conv_id)
-            history = render_merged_timeline(
-                merged,
-                "aion",
-                include_image_attachments=False,
+        now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
+        if prefix:
+            prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
+
+        abilities = []
+        music_ability = build_music_ability_text()
+        if music_ability:
+            abilities.append(music_ability)
+        if is_proactive and is_capability_enabled('web_cards'):
+            abilities.append(WEB_CARD_PROMPT)
+        abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
+        abilities.append("[REMINDER:YYYY-MM-DD|内容] — 设置日程提醒（不闹铃），你在合适时机自然提起即可。")
+        abilities.append(f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督。到时间后系统自动截取摄像头画面发送给你，你可以查看{user_name}的状态。")
+        abilities.append("[SCHEDULE_DEL:日程id] — 删除指定日程/闹铃/定时监控。")
+        passive_band_ability = build_band_note_ability_text(user_name, passive=True)
+        if passive_band_ability:
+            abilities.append(passive_band_ability)
+        desktop_ability = build_desktop_presence_wakeup_block(user_name)
+        if desktop_ability:
+            abilities.append(desktop_ability)
+        proactive_text = proactive_ability_text(origin)
+        if proactive_text:
+            abilities.append(proactive_text)
+        autonomy_text = await autonomy_prompt_text(origin)
+        if autonomy_text:
+            abilities.append(autonomy_text)
+        ability_block = "[系统能力] 你可以在回复中根据对话氛围，善用以下指令：\n" + "\n".join(f"{i+1}. {a}" for i, a in enumerate(abilities))
+
+        active_schedules = await get_active_schedules()
+        schedule_text = build_schedule_prompt(active_schedules)
+        from schedule_timeline import build_routine_prompt
+        routine_text = await build_routine_prompt(db_factory=get_db)
+        if routine_text:
+            schedule_text += "\n\n" + routine_text
+        ability_block += f"\n\n【当前日程列表】\n{schedule_text}"
+
+        cap_idx = len(prefix) if prefix else 0
+        history.insert(cap_idx, {"role": "user", "content": ability_block})
+        history.insert(cap_idx + 1, {"role": "assistant", "content": "好的，需要时我会使用这些指令。"})
+
+        if is_proactive:
+            trigger_prompt = (
+                f"[主动陪伴触发]\n截至当前 {now_str}，这段时间没有新的对话消息。"
+                f"请结合最新上下文，自然地主动和【{user_name}】继续聊下去。"
             )
+        else:
+            trigger_prompt = (
+                f"{'[应用使用检查点触发]' if is_app_checkpoint else '[日程闹铃触发]'}\n"
+                f"日程内容：{trigger_at} — {content}\n"
+                f"现在时间已经到了（当前 {now_str}），请提醒【{user_name}】。"
+                f"{heart_rate_block}"
+            )
+        if checkpoint_phone_attachment:
+            trigger_prompt += "\n系统附带了本次检查点刚刚截取的手机屏幕，请结合画面判断。"
+        elif is_app_checkpoint:
+            trigger_prompt += "\n本次手机屏幕未能在等待时间内取得，请根据应用状态和对话继续判断。"
 
-            prefix = []
-            if wb.get("ai_persona"):
-                prefix.append({"role": "user", "content": f"[系统设定 - {ai_name}人设]\n{wb['ai_persona']}"})
-                prefix.append({"role": "assistant", "content": "收到，我会按照设定扮演角色。"})
-            if wb.get("user_persona"):
-                prefix.append({"role": "user", "content": f"[系统设定 - {user_name}信息]\n{wb['user_persona']}"})
-                prefix.append({"role": "assistant", "content": "收到，我会记住你的信息。"})
+        recalled, _ = await recall_memories(trigger_prompt[:300])
+        debug_recalled = recalled
+        mem_inject = []
+        if recalled:
+            mem_lines = format_recalled_memories_for_prompt(recalled)
+            mem_inject = [
+                {"role": "user", "content": f"[相关记忆]\n你脑海中与当前话题相关的记忆：\n{mem_lines}"},
+                {"role": "assistant", "content": "收到，我会自然地参考这些记忆。"},
+            ]
 
-            now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
-            if prefix:
-                prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
-
-            abilities = []
-            music_ability = build_music_ability_text()
-            if music_ability:
-                abilities.append(music_ability)
-            if is_proactive and is_capability_enabled('web_cards'):
-                abilities.append(WEB_CARD_PROMPT)
-            abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
-            abilities.append("[REMINDER:YYYY-MM-DD|内容] — 设置日程提醒（不闹铃），你在合适时机自然提起即可。")
-            abilities.append(f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督。到时间后系统自动截取摄像头画面发送给你，你可以查看{user_name}的状态。")
-            abilities.append("[SCHEDULE_DEL:日程id] — 删除指定日程/闹铃/定时监控。")
-            passive_band_ability = build_band_note_ability_text(user_name, passive=True)
-            if passive_band_ability:
-                abilities.append(passive_band_ability)
-            desktop_ability = build_desktop_presence_wakeup_block(user_name)
-            if desktop_ability:
-                abilities.append(desktop_ability)
-            proactive_text = proactive_ability_text(origin)
-            if proactive_text:
-                abilities.append(proactive_text)
-            autonomy_text = await autonomy_prompt_text(origin)
-            if autonomy_text:
-                abilities.append(autonomy_text)
-            ability_block = "[系统能力] 你可以在回复中根据对话氛围，善用以下指令：\n" + "\n".join(f"{i+1}. {a}" for i, a in enumerate(abilities))
-
-            active_schedules = await get_active_schedules()
-            schedule_text = build_schedule_prompt(active_schedules)
-            from schedule_timeline import build_routine_prompt
-            routine_text = await build_routine_prompt(db_factory=get_db)
-            if routine_text:
-                schedule_text += "\n\n" + routine_text
-            ability_block += f"\n\n【当前日程列表】\n{schedule_text}"
-
-            cap_idx = len(prefix) if prefix else 0
-            history.insert(cap_idx, {"role": "user", "content": ability_block})
-            history.insert(cap_idx + 1, {"role": "assistant", "content": "好的，需要时我会使用这些指令。"})
-
-            if is_proactive:
-                trigger_prompt = (
-                    f"[主动陪伴触发]\n截至当前 {now_str}，这段时间没有新的对话消息。"
-                    f"请结合最新上下文，自然地主动和【{user_name}】继续聊下去。"
-                )
-            else:
-                trigger_prompt = (
-                    f"{'[应用使用检查点触发]' if is_app_checkpoint else '[日程闹铃触发]'}\n"
-                    f"日程内容：{trigger_at} — {content}\n"
-                    f"现在时间已经到了（当前 {now_str}），请提醒【{user_name}】。"
-                    f"{heart_rate_block}"
-                )
-            if checkpoint_phone_attachment:
-                trigger_prompt += "\n系统附带了本次检查点刚刚截取的手机屏幕，请结合画面判断。"
-            elif is_app_checkpoint:
-                trigger_prompt += "\n本次手机屏幕未能在等待时间内取得，请根据应用状态和对话继续判断。"
-
-            recalled, _ = await recall_memories(trigger_prompt[:300])
-            debug_recalled = recalled
-            mem_inject = []
-            if recalled:
-                mem_lines = format_recalled_memories_for_prompt(recalled)
-                mem_inject = [
-                    {"role": "user", "content": f"[相关记忆]\n你脑海中与当前话题相关的记忆：\n{mem_lines}"},
-                    {"role": "assistant", "content": "收到，我会自然地参考这些记忆。"},
-                ]
-
-            trigger_message = {"role": "user", "content": trigger_prompt}
-            if checkpoint_phone_attachment:
-                trigger_message["attachments"] = [checkpoint_phone_attachment]
-            messages = prefix + mem_inject + history + [trigger_message]
+        trigger_message = {"role": "user", "content": trigger_prompt}
+        if checkpoint_phone_attachment:
+            trigger_message["attachments"] = [checkpoint_phone_attachment]
+        messages = prefix + mem_inject + history + [trigger_message]
 
         from app_supervision_ai import inject_app_supervision_context
         inject_app_supervision_context(messages)
@@ -827,54 +655,28 @@ class ScheduleManager:
         error_text = None
 
         need_vision = bool(checkpoint_phone_attachment)
-        # Connor 来源时根据配置的模型调用
-        if origin == "connor":
-            from chatroom import pick_random_model_from_pool
+        from chatroom import resolve_aion_model_with_pool
 
-            _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
-            _cfg_cr = _lcc_cr()
-            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=MODELS, require_vision=need_vision)
-            _connor_model = _resolve_connor_model(_picked or _cfg_cr.get("connor_model"))
-            debug_model_key = _connor_model
+        model_key, _ = resolve_aion_model_with_pool(model_key, allow_random=True, require_vision=need_vision)
+        debug_model_key = model_key
+        # Aion 来源用常规 stream_ai
+        alarm_tts = None
+        tts_voice = _private_tts_voice()
+        if tts_voice:
+            alarm_tts = TTSStreamer(
+                ai_msg_id,
+                tts_voice,
+                manager,
+                low_latency_first_chunk=use_realtime_wakeup and resolve_model_transport_mode(model_key) == "safe_live",
+            )
 
-            alarm_tts = None
-            tts_voice = _tts_voice_for_target(is_chatroom, "connor")
-            if tts_voice:
-                alarm_tts = TTSStreamer(
-                    ai_msg_id,
-                    tts_voice,
-                    manager,
-                    low_latency_first_chunk=use_realtime_wakeup and resolve_model_transport_mode(_connor_model) == "safe_live",
-                )
+        _temp = SETTINGS.get("temperature")
 
-            async def content_stream():
-                async for chunk in _stream_connor_model(messages, _connor_model, usage_meta):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        continue
-                    yield chunk
-        else:
-            from chatroom import resolve_aion_model_with_pool
-
-            model_key, _ = resolve_aion_model_with_pool(model_key, allow_random=True, require_vision=need_vision)
-            debug_model_key = model_key
-            # Aion 来源用常规 stream_ai
-            alarm_tts = None
-            tts_voice = _tts_voice_for_target(is_chatroom, "aion")
-            if tts_voice:
-                alarm_tts = TTSStreamer(
-                    ai_msg_id,
-                    tts_voice,
-                    manager,
-                    low_latency_first_chunk=use_realtime_wakeup and resolve_model_transport_mode(model_key) == "safe_live",
-                )
-
-            _temp = SETTINGS.get("temperature")
-
-            async def content_stream():
-                async for chunk in stream_ai(messages, model_key, meta=usage_meta, temperature=_temp):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        continue
-                    yield chunk
+        async def content_stream():
+            async for chunk in stream_ai(messages, model_key, meta=usage_meta, temperature=_temp):
+                if chunk.startswith(CLI_STATUS_PREFIX):
+                    continue
+                yield chunk
 
         web_attachments = []
         allow_web_card = is_capability_enabled('web_cards')
@@ -909,10 +711,7 @@ class ScheduleManager:
         full_text, music_cards, music_atts = await extract_background_music(full_text)
 
         # 处理回复中可能包含的日程指令
-        if is_chatroom:
-            full_text = await process_schedule_commands(full_text, None, origin=origin, origin_room_id=target["room_id"], after_msg_id=ai_msg_id)
-        else:
-            full_text = await process_schedule_commands(full_text, conv_id, after_msg_id=ai_msg_id)
+        full_text = await process_schedule_commands(full_text, conv_id, after_msg_id=ai_msg_id)
         full_text = await _process_background_reply_commands(
             full_text,
             target=target,
@@ -936,10 +735,7 @@ class ScheduleManager:
             checkpoint_display or f"应用使用检查点触发：{content}"
             if is_app_checkpoint else f"⏰ 日程闹铃触发：{content}"
         )
-        if is_chatroom:
-            await self._save_to_chatroom(target["room_id"], sender, sys_content, full_text, ai_msg_id, att_json, music_atts, reasoning_content, model_key=debug_model_key)
-        else:
-            await self._save_to_private(conv_id, sys_content, full_text, ai_msg_id, att_json, music_atts, reasoning_content, model_key=debug_model_key)
+        await self._save_to_private(conv_id, sys_content, full_text, ai_msg_id, att_json, music_atts, reasoning_content, model_key=debug_model_key)
         await _broadcast_trigger_debug(
             msg_id=ai_msg_id,
             model_key=debug_model_key,
@@ -964,6 +760,8 @@ class ScheduleManager:
 
     # ── 触发定时监控 ─────────────────────────────
     async def _fire_monitor(self, item: dict):
+        if str(item.get("origin") or "").strip().lower() == "connor":
+            return
         sid = item["id"]
         content = item["content"]
         trigger_at = item["trigger_at"]
@@ -985,9 +783,9 @@ class ScheduleManager:
             await manager.broadcast({"type": "schedule_changed"})
 
         # ── 确定响应目标 ──
-        target = self._resolve_target(item)
-        is_chatroom = target["type"] == "chatroom"
-        sender = "connor" if origin == "connor" else "aion"
+        target = {"type": "private"}
+        is_chatroom = False
+        sender = "aion"
 
         # 尝试截图。手机源必须等待本轮 request_id 对应的新照片。
         from camera import (
@@ -1015,12 +813,6 @@ class ScheduleManager:
             conv_id = conv["id"]
             model_key = conv["model"] or DEFAULT_MODEL
 
-        # 聊天室来源的监控，优先用聊天室配置的 Aion 模型
-        if is_chatroom and origin != "connor":
-            from chatroom import load_chatroom_config as _lcc
-            _cr_model = _lcc().get("aion_model", "").strip()
-            if _cr_model:
-                model_key = _cr_model
 
         now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
 
@@ -1070,106 +862,70 @@ class ScheduleManager:
         trigger_prompt += user_dynamics_block
         trigger_prompt += heart_rate_block
         if fname:
-            trigger_prompt += f"\n请根据画面内容、设备活动动态、心率摘要和之前的对话上下文，自然地回应。"
+            trigger_prompt += "\n请根据画面内容、设备活动动态、心率摘要和之前的对话上下文，自然地回应。"
         else:
-            trigger_prompt += f"\n请根据设备活动动态、心率摘要和之前的对话上下文，自然地回应。"
+            trigger_prompt += "\n请根据设备活动动态、心率摘要和之前的对话上下文，自然地回应。"
 
         # 根据来源构建不同的上下文
-        if origin == "connor" and is_chatroom:
-            from chatroom import build_connor_group_context, build_connor_1v1_context
-            room_id = target["room_id"]
-            async with get_db() as db:
-                db.row_factory = aiosqlite.Row
-                cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
-                room = await cur.fetchone()
-            if not room:
-                return
-            room = dict(room)
-            room_type = room.get("type", "group")
+        from context_builder import fetch_merged_timeline, render_merged_timeline
+        merged = await fetch_merged_timeline("aion", 20, conv_id=conv_id)
+        history = render_merged_timeline(
+            merged,
+            "aion",
+            include_image_attachments=False,
+        )
 
-            if room_type == "connor_1v1":
-                messages_ctx, _ = await build_connor_1v1_context(
-                    room_id,
-                    [],
-                    query_text=content,
-                    include_image_attachments=False,
-                    include_web_cards=is_proactive,
-                )
-            else:
-                messages_ctx, _ = await build_connor_group_context(
-                    room_id,
-                    [],
-                    query_text=content,
-                    include_image_attachments=False,
-                    include_web_cards=is_proactive,
-                )
+        prefix = []
+        if wb.get("ai_persona"):
+            prefix.append({"role": "user", "content": f"[系统设定 - {ai_name}人设]\n{wb['ai_persona']}"})
+            prefix.append({"role": "assistant", "content": "收到，我会按照设定扮演角色。"})
+        if wb.get("user_persona"):
+            prefix.append({"role": "user", "content": f"[系统设定 - {user_name}信息]\n{wb['user_persona']}"})
+            prefix.append({"role": "assistant", "content": "收到，我会记住你的信息。"})
 
-            trigger_msg = {"role": "user", "content": trigger_prompt}
-            if fname:
-                trigger_msg["attachments"] = [monitor_context.prompt_attachment]
-            messages_ctx.append(trigger_msg)
-            messages = messages_ctx
-        else:
-            # Aion 来源 → 沿用原有逻辑
-            from context_builder import fetch_merged_timeline, render_merged_timeline
-            merged = await fetch_merged_timeline("aion", 20, conv_id=conv_id)
-            history = render_merged_timeline(
-                merged,
-                "aion",
-                include_image_attachments=False,
-            )
+        if prefix:
+            prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
 
-            prefix = []
-            if wb.get("ai_persona"):
-                prefix.append({"role": "user", "content": f"[系统设定 - {ai_name}人设]\n{wb['ai_persona']}"})
-                prefix.append({"role": "assistant", "content": "收到，我会按照设定扮演角色。"})
-            if wb.get("user_persona"):
-                prefix.append({"role": "user", "content": f"[系统设定 - {user_name}信息]\n{wb['user_persona']}"})
-                prefix.append({"role": "assistant", "content": "收到，我会记住你的信息。"})
+        abilities = []
+        music_ability = build_music_ability_text()
+        if music_ability:
+            abilities.append(music_ability)
+        if is_proactive and is_capability_enabled('web_cards'):
+            abilities.append(WEB_CARD_PROMPT)
+        abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
+        abilities.append("[REMINDER:YYYY-MM-DD|内容] — 设置日程提醒（不闹铃），你在合适时机自然提起即可。")
+        abilities.append(f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督。到时间后系统自动截取摄像头画面发送给你，你可以查看{user_name}的状态。")
+        abilities.append("[SCHEDULE_DEL:日程id] — 删除指定日程/闹铃/定时监控。")
+        passive_band_ability = build_band_note_ability_text(user_name, passive=True)
+        if passive_band_ability:
+            abilities.append(passive_band_ability)
+        desktop_ability = build_desktop_presence_wakeup_block(user_name)
+        if desktop_ability:
+            abilities.append(desktop_ability)
+        proactive_text = proactive_ability_text(origin)
+        if proactive_text:
+            abilities.append(proactive_text)
+        autonomy_text = await autonomy_prompt_text(origin)
+        if autonomy_text:
+            abilities.append(autonomy_text)
+        ability_block = "[系统能力] 你可以在回复中根据对话氛围，善用以下指令：\n" + "\n".join(f"{i+1}. {a}" for i, a in enumerate(abilities))
 
-            if prefix:
-                prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
+        active_schedules = await get_active_schedules()
+        schedule_text = build_schedule_prompt(active_schedules)
+        from schedule_timeline import build_routine_prompt
+        routine_text = await build_routine_prompt(db_factory=get_db)
+        if routine_text:
+            schedule_text += "\n\n" + routine_text
+        ability_block += f"\n\n【当前日程列表】\n{schedule_text}"
 
-            abilities = []
-            music_ability = build_music_ability_text()
-            if music_ability:
-                abilities.append(music_ability)
-            if is_proactive and is_capability_enabled('web_cards'):
-                abilities.append(WEB_CARD_PROMPT)
-            abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
-            abilities.append("[REMINDER:YYYY-MM-DD|内容] — 设置日程提醒（不闹铃），你在合适时机自然提起即可。")
-            abilities.append(f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督。到时间后系统自动截取摄像头画面发送给你，你可以查看{user_name}的状态。")
-            abilities.append("[SCHEDULE_DEL:日程id] — 删除指定日程/闹铃/定时监控。")
-            passive_band_ability = build_band_note_ability_text(user_name, passive=True)
-            if passive_band_ability:
-                abilities.append(passive_band_ability)
-            desktop_ability = build_desktop_presence_wakeup_block(user_name)
-            if desktop_ability:
-                abilities.append(desktop_ability)
-            proactive_text = proactive_ability_text(origin)
-            if proactive_text:
-                abilities.append(proactive_text)
-            autonomy_text = await autonomy_prompt_text(origin)
-            if autonomy_text:
-                abilities.append(autonomy_text)
-            ability_block = "[系统能力] 你可以在回复中根据对话氛围，善用以下指令：\n" + "\n".join(f"{i+1}. {a}" for i, a in enumerate(abilities))
+        cap_idx = len(prefix) if prefix else 0
+        history.insert(cap_idx, {"role": "user", "content": ability_block})
+        history.insert(cap_idx + 1, {"role": "assistant", "content": "好的，需要时我会使用这些指令。"})
 
-            active_schedules = await get_active_schedules()
-            schedule_text = build_schedule_prompt(active_schedules)
-            from schedule_timeline import build_routine_prompt
-            routine_text = await build_routine_prompt(db_factory=get_db)
-            if routine_text:
-                schedule_text += "\n\n" + routine_text
-            ability_block += f"\n\n【当前日程列表】\n{schedule_text}"
-
-            cap_idx = len(prefix) if prefix else 0
-            history.insert(cap_idx, {"role": "user", "content": ability_block})
-            history.insert(cap_idx + 1, {"role": "assistant", "content": "好的，需要时我会使用这些指令。"})
-
-            trigger_msg = {"role": "user", "content": trigger_prompt}
-            if fname:
-                trigger_msg["attachments"] = [monitor_context.prompt_attachment]
-            messages = prefix + history + [trigger_msg]
+        trigger_msg = {"role": "user", "content": trigger_prompt}
+        if fname:
+            trigger_msg["attachments"] = [monitor_context.prompt_attachment]
+        messages = prefix + history + [trigger_msg]
 
         from app_supervision_ai import inject_app_supervision_context
         inject_app_supervision_context(messages)
@@ -1183,53 +939,27 @@ class ScheduleManager:
         error_text = None
 
         need_vision = bool(fname)
-        # Connor 来源时根据配置的模型调用
-        if origin == "connor":
-            from chatroom import pick_random_model_from_pool
+        from chatroom import resolve_aion_model_with_pool
 
-            _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
-            _cfg_cr = _lcc_cr()
-            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=MODELS, require_vision=need_vision)
-            _connor_model = _resolve_connor_model(_picked or _cfg_cr.get("connor_model"))
-            debug_model_key = _connor_model
+        model_key, _ = resolve_aion_model_with_pool(model_key, allow_random=True, require_vision=need_vision)
+        debug_model_key = model_key
+        monitor_tts = None
+        tts_voice = _private_tts_voice()
+        if tts_voice:
+            monitor_tts = TTSStreamer(
+                ai_msg_id,
+                tts_voice,
+                manager,
+                low_latency_first_chunk=use_realtime_wakeup and resolve_model_transport_mode(model_key) == "safe_live",
+            )
 
-            monitor_tts = None
-            tts_voice = _tts_voice_for_target(is_chatroom, "connor")
-            if tts_voice:
-                monitor_tts = TTSStreamer(
-                    ai_msg_id,
-                    tts_voice,
-                    manager,
-                    low_latency_first_chunk=use_realtime_wakeup and resolve_model_transport_mode(_connor_model) == "safe_live",
-                )
+        _temp = SETTINGS.get("temperature")
 
-            async def content_stream():
-                async for chunk in _stream_connor_model(messages, _connor_model, usage_meta):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        continue
-                    yield chunk
-        else:
-            from chatroom import resolve_aion_model_with_pool
-
-            model_key, _ = resolve_aion_model_with_pool(model_key, allow_random=True, require_vision=need_vision)
-            debug_model_key = model_key
-            monitor_tts = None
-            tts_voice = _tts_voice_for_target(is_chatroom, "aion")
-            if tts_voice:
-                monitor_tts = TTSStreamer(
-                    ai_msg_id,
-                    tts_voice,
-                    manager,
-                    low_latency_first_chunk=use_realtime_wakeup and resolve_model_transport_mode(model_key) == "safe_live",
-                )
-
-            _temp = SETTINGS.get("temperature")
-
-            async def content_stream():
-                async for chunk in stream_ai(messages, model_key, meta=usage_meta, temperature=_temp):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        continue
-                    yield chunk
+        async def content_stream():
+            async for chunk in stream_ai(messages, model_key, meta=usage_meta, temperature=_temp):
+                if chunk.startswith(CLI_STATUS_PREFIX):
+                    continue
+                yield chunk
 
         web_attachments = []
         allow_web_card = is_capability_enabled('web_cards')
@@ -1264,10 +994,7 @@ class ScheduleManager:
         full_text, music_cards, music_atts = await extract_background_music(full_text)
 
         # 处理回复中可能包含的日程指令
-        if is_chatroom:
-            full_text = await process_schedule_commands(full_text, None, origin=origin, origin_room_id=target["room_id"], after_msg_id=ai_msg_id)
-        else:
-            full_text = await process_schedule_commands(full_text, conv_id, after_msg_id=ai_msg_id)
+        full_text = await process_schedule_commands(full_text, conv_id, after_msg_id=ai_msg_id)
         full_text = await _process_background_reply_commands(
             full_text,
             target=target,
@@ -1291,37 +1018,19 @@ class ScheduleManager:
         # ── 保存到目标窗口 ──
         if is_proactive:
             sys_content = proactive_monitor_card_title(origin_name, snapshot_attachment)
-        elif origin == "connor":
-            from chatroom import load_chatroom_config
-            _cname = load_chatroom_config().get("connor_name", "AI")
-            sys_content = f"{_cname}查看了监控"
         else:
             sys_content = f"{ai_name}查看了监控"
-        if is_chatroom:
-            await self._save_to_chatroom(
-                target["room_id"],
-                sender,
-                sys_content,
-                full_text,
-                ai_msg_id,
-                att_json,
-                music_atts,
-                reasoning_content,
-                system_atts=system_atts,
-                model_key=debug_model_key,
-            )
-        else:
-            await self._save_to_private(
-                conv_id,
-                sys_content,
-                full_text,
-                ai_msg_id,
-                att_json,
-                music_atts,
-                reasoning_content,
-                system_atts=system_atts,
-                model_key=debug_model_key,
-            )
+        await self._save_to_private(
+            conv_id,
+            sys_content,
+            full_text,
+            ai_msg_id,
+            att_json,
+            music_atts,
+            reasoning_content,
+            system_atts=system_atts,
+            model_key=debug_model_key,
+        )
         await _broadcast_trigger_debug(
             msg_id=ai_msg_id,
             model_key=debug_model_key,
@@ -1350,10 +1059,12 @@ async def process_schedule_commands(full_text: str, conv_id: str = None, origin:
     """
     检测并处理 AI 回复中的日程指令，返回 strip 后的文本。
     即使 AI 格式有误也不抛异常，静默跳过。
-    origin: 'aion' 或 'connor'，标记创建者
+    origin: 标记创建者，旧角色指令不再执行。
     origin_room_id: 群聊/Connor私聊的 room_id（空=Aion私聊创建）
     after_msg_id: 由某条 AI 回复里的指令产生时，前端应把系统提示显示在该回复下方
     """
+    if (origin or "").strip().lower() == "connor":
+        return full_text
     text = full_text
     actor_name = get_schedule_origin_name(origin)
 
@@ -1689,7 +1400,7 @@ async def get_active_schedules() -> list[dict]:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
             "SELECT id, type, trigger_at, content, origin, origin_room_id FROM schedules "
-            "WHERE status='active' AND type!=? ORDER BY trigger_at",
+            f"WHERE status='active' AND {PRIMARY_SCHEDULE_SQL} AND type!=? ORDER BY trigger_at",
             (PROACTIVE_TYPE,),
         )
         return [dict(r) for r in await cur.fetchall()]

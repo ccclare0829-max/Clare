@@ -8,7 +8,7 @@ from typing import Literal, Optional
 
 import aiosqlite
 from database import get_db
-from schedule import get_schedule_origin_name
+from schedule import PRIMARY_SCHEDULE_SQL, get_schedule_origin_name
 from schedule_history import fetch_schedule_history, finish_schedule
 from ws import manager
 from calendar_store import write_schedule
@@ -32,11 +32,11 @@ async def list_schedules(status: Optional[str] = Query(None)):
             rows = await fetch_schedule_history(db)
         elif status:
             cur = await db.execute(
-                "SELECT * FROM schedules WHERE status=? AND type!='proactive' ORDER BY trigger_at", (status,)
+                f"SELECT * FROM schedules WHERE status=? AND type!='proactive' AND (status!='active' OR {PRIMARY_SCHEDULE_SQL}) ORDER BY trigger_at", (status,)
             )
             rows = [dict(r) for r in await cur.fetchall()]
         else:
-            cur = await db.execute("SELECT * FROM schedules WHERE type!='proactive' ORDER BY trigger_at")
+            cur = await db.execute(f"SELECT * FROM schedules WHERE type!='proactive' AND (status!='active' OR {PRIMARY_SCHEDULE_SQL}) ORDER BY trigger_at")
             rows = [dict(r) for r in await cur.fetchall()]
         for row in rows:
             row["origin_name"] = get_schedule_origin_name(row.get("origin"))
