@@ -239,12 +239,11 @@
     </header>
     <div class="page-content">
       <p class="intro">只整理已闭合周期；旧摘要进入冷档案并保留原文关系，不参与正常召回。</p>
-      <p class="intro">每天凌晨 05:00 自动检查两个记忆库，先日整理、后周整理；漏跑自动补做，月整理仍由你手动进行。自动任务使用聊天室当前配置的聊天模型，进度和结果可在下方查看。</p>
+      <p class="intro">每天凌晨 05:00 自动检查主记忆库，先日整理、后周整理；漏跑自动补做，月整理仍由你手动进行。自动任务使用当前配置的默认模型，进度和结果可在下方查看。</p>
       <section class="controls">
         <label>记忆库
           <select id="compressionTarget">
             <option value="main">主记忆库</option>
-            <option value="chatroom">聊天室记忆库</option>
           </select>
         </label>
         <label>手动压缩模型
@@ -582,7 +581,7 @@
     document.getElementById('historyMore').addEventListener('click', () => loadHistory(false));
 
     const memoryEntryParams = new URLSearchParams(location.search);
-    if (['main', 'chatroom'].includes(memoryEntryParams.get('target'))) {
+    if (memoryEntryParams.get('target') === 'main') {
       document.getElementById('compressionTarget').value = memoryEntryParams.get('target');
     }
     const memoryReturn = memoryEntryParams.get('return');
