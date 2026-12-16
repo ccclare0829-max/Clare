@@ -2345,11 +2345,9 @@ def _wish_result_completed(value: Any) -> bool:
 
 async def _wish_wallet_ability(actor: str, user_name: str) -> tuple[str, float]:
     if actor == "connor":
-        from routes.connor_wallet import _get_connor_balance
-        balance = await _get_connor_balance()
-    else:
-        from routes.wallet import _get_balance
-        balance = await _get_balance()
+        return "", 0.0
+    from routes.wallet import _get_balance
+    balance = await _get_balance()
     return (
         f"[转账：n元] — 给{user_name}转账（n为正数），会从你的钱包余额中扣除。"
         f"你的钱包当前余额：{balance:.2f}元。余额不足时不要转账。",
@@ -2362,17 +2360,12 @@ async def _execute_wish_transfer(actor: str, amount: float) -> tuple[bool, str]:
     if amount <= 0:
         return False, "转账金额必须大于0元"
     if actor == "connor":
-        from routes.connor_wallet import _get_connor_balance
-        balance = float(await _get_connor_balance())
-        record_type = "connor_wallet_ai"
-        prefix = "cwt"
-        event_type = "connor_wallet_update"
-    else:
-        from routes.wallet import _get_balance
-        balance = float(await _get_balance())
-        record_type = "wallet_ai"
-        prefix = "wt"
-        event_type = "wallet_update"
+        return False, "此角色的钱包已停用"
+    from routes.wallet import _get_balance
+    balance = float(await _get_balance())
+    record_type = "wallet_ai"
+    prefix = "wt"
+    event_type = "wallet_update"
     if balance + 1e-9 < amount:
         return False, f"钱包余额不足，当前余额{balance:.2f}元"
     now = time.time()

@@ -293,14 +293,10 @@ async def build_ability_block(
         if svakom_ai.state()["enabled"]:
             parts.append(svakom_ai.reference_strength_prompt())
 
-    if "transfer" not in excluded and is_capability_enabled("transfer"):
+    if who != "connor" and "transfer" not in excluded and is_capability_enabled("transfer"):
         try:
-            if who == "connor":
-                from routes.connor_wallet import _get_connor_balance
-                wallet_bal = await _get_connor_balance()
-            else:
-                from routes.wallet import _get_balance
-                wallet_bal = await _get_balance()
+            from routes.wallet import _get_balance
+            wallet_bal = await _get_balance()
             parts.append(f"你的钱包当前余额：{wallet_bal:.2f}元。")
         except Exception:
             pass

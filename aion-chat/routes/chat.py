@@ -15,7 +15,6 @@ from pydantic import BaseModel
 from typing import Optional, List, Any
 
 from config import DEFAULT_MODEL, MODELS, load_worldbook, SETTINGS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, PUBLIC_DIR, resolve_model_key, resolve_model_transport_mode
-from capabilities import is_capability_enabled
 from message_reactions import (
     AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
     EMOJI_REACTION_CAPABILITY_KEY,
@@ -143,8 +142,6 @@ def _private_memory_search_parse(
 # ── 活跃生成任务（用于 abort 取消） ──
 active_generations: dict[str, asyncio.Event] = {}  # conv_id → cancel_event
 VIDEO_CALL_CMD = '[视频电话]'
-THEATER_STAT_PATTERN = re.compile(r'\[剧场属性[：:]([^\s]+)\s*([+\-＋－]\d+)\]')
-THEATER_ITEM_PATTERN = re.compile(r'\[剧场道具[：:]([^\]]+)\]')
 
 # 允许进入上下文的 system 消息关键词（点歌、查看监控、查看动态）
 _SYSTEM_MSG_CONTEXT_KEYWORDS = ('查看了监控', '搜索了', '点歌', '点了一首', '推荐了', '查看了动态', '视频通话', '本条为微信消息')
@@ -1183,7 +1180,6 @@ class MsgCreate(BaseModel):
     tts_enabled: bool = False
     tts_voice: str = ""
     client_id: str = ""
-    theater_session_id: str = ""
     reading_ref: Optional[ReadingContextRef] = None
 
 class MsgUpdate(BaseModel):
@@ -2139,8 +2135,6 @@ async def send_message(conv_id: str, body: MsgCreate):
         user_atts = await _with_link_previews(body.content, body.attachments, resolve_xhs=True)
         import xhs_lite
         saved_user_content = xhs_lite.strip_xhs_share_text(body.content, user_atts)
-        if body.theater_session_id:
-            user_atts.append({'type':'kitchen_excluded'})
         att_json = json.dumps(user_atts, ensure_ascii=False) if user_atts else "[]"
         dedupe_key = build_message_dedupe_key(
             target_type="private",
@@ -2226,7 +2220,7 @@ async def send_message(conv_id: str, body: MsgCreate):
         conv = await cur.fetchone()
         model_key, aion_from_pool = _resolve_private_chat_model(
             conv["model"] if conv else DEFAULT_MODEL,
-            allow_random=not bool(body.theater_session_id),
+            allow_random=True,
         )
 
     # ── 合并私聊 + 群聊消息为统一时间线 ──
@@ -2265,7 +2259,6 @@ async def send_message(conv_id: str, body: MsgCreate):
     allow_emoji = is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)
     allow_no_reply = (
         is_capability_enabled(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
-        and not body.theater_session_id
         and not body.rps_round_id
         and not body.rps_event_id
         and not body.fast_mode
@@ -2285,47 +2278,6 @@ async def send_message(conv_id: str, body: MsgCreate):
         conv_id=conv_id,
         excluded_capabilities=private_excluded_caps,
     )
-
-    # 1.5 注入剧场·场外求助上下文（如果有）
-    theater_session = None
-    if body.theater_session_id:
-        from ghost_forest import load_session as gf_load_session, build_game_state_summary, save_session as gf_save_session, STAT_LABELS
-        theater_session = gf_load_session(body.theater_session_id)
-        if theater_session:
-            state_summary = build_game_state_summary(theater_session)
-            # 最近 1-2 轮剧情
-            story = theater_session.get("story", [])
-            recent_narration = ""
-            for entry in story[-2:]:
-                recent_narration += f"【第{entry['round']}轮】\n{entry.get('narration', '')}\n\n"
-            # 当前选项
-            last_story = story[-1] if story else None
-            options_text = ""
-            if last_story and last_story.get("options") and not last_story.get("chosen"):
-                opts = []
-                for opt in last_story["options"]:
-                    stat_name = STAT_LABELS.get(opt.get("stat", ""), opt.get("stat", ""))
-                    dc = opt.get("dc", 0)
-                    opts.append(f"{opt['key']}. {opt['text']}（{stat_name} DC{dc}）" if dc > 0 else f"{opt['key']}. {opt['text']}（幸运裸骰）")
-                options_text = "\n".join(opts)
-
-            theater_block = f"""[剧场·场外求助]
-你的伴侣正在玩「奥罗斯幽林」TRPG游戏，以下是当前状态：
-{state_summary}
-
-【当前剧情】
-{recent_narration.strip()}"""
-            if options_text:
-                theater_block += f"\n\n【当前面临的选项】\n{options_text}"
-            theater_block += """
-
-如果你愿意帮助，可以在回复中使用以下指令（可多个）：
-- [剧场属性：属性名 +N] 或 [剧场属性：属性名 -N]  修改属性（属性名可以是：hp、力量、敏捷、智力、魅力、幸运）
-- [剧场道具：道具名]  赠送道具"""
-
-            history.insert(cap_idx + inject_offset, {"role": "user", "content": theater_block})
-            history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我了解当前的游戏状况了。"})
-            inject_offset += 2
 
     # 2. 本地前置路由 + 记忆召回（fast_mode 时跳过以加快语音聊天响应）
     recall_keywords_str = ""
@@ -2763,45 +2715,6 @@ async def send_message(conv_id: str, body: MsgCreate):
                 except (ValueError, Exception):
                     pass
 
-            # 检测剧场指令 [剧场属性：xxx ±N] / [剧场道具：xxx]
-            theater_updates = []
-            if theater_session:
-                stat_name_map = {"hp": "hp", "HP": "hp", "力量": "str", "敏捷": "dex", "智力": "int", "魅力": "cha", "幸运": "lck"}
-                theater_stat_matches = THEATER_STAT_PATTERN.findall(full_text)
-                for stat_name, val_str in theater_stat_matches:
-                    stat_name = stat_name.strip()
-                    val = int(val_str.replace('＋', '+').replace('－', '-'))
-                    stat_key = stat_name_map.get(stat_name)
-                    if stat_key and val != 0:
-                        ts = gf_load_session(body.theater_session_id)
-                        if ts:
-                            if stat_key == "hp":
-                                ts["player"]["hp"] = max(0, min(ts["player"]["max_hp"], ts["player"]["hp"] + val))
-                            else:
-                                ts["player"]["stats"][stat_key] = max(1, ts["player"]["stats"].get(stat_key, 0) + val)
-                            gf_save_session(ts)
-                            label = stat_name if stat_name != "hp" else "HP"
-                            theater_updates.append({"type": "stat", "name": label, "value": val})
-                            print(f"[剧场] 属性变更: {label} {'+' if val > 0 else ''}{val}")
-
-                theater_item_matches = THEATER_ITEM_PATTERN.findall(full_text)
-                for item_name in theater_item_matches:
-                    item_name = item_name.strip()
-                    if item_name:
-                        ts = gf_load_session(body.theater_session_id)
-                        if ts:
-                            found = False
-                            for inv_item in ts.get("inventory", []):
-                                if inv_item["name"] == item_name:
-                                    inv_item["count"] += 1
-                                    found = True
-                                    break
-                            if not found:
-                                ts.setdefault("inventory", []).append({"name": item_name, "count": 1, "description": "场外援助获得"})
-                            gf_save_session(ts)
-                            theater_updates.append({"type": "item", "name": item_name})
-                            print(f"[剧场] 道具赠送: {item_name}")
-
             # 清洗 AI 回复中模仿产生的 <meta> 标签
             full_text, kitchen_atts = await finish_kitchen_reply(full_text, actor='aion', state=kitchen_state)
             full_text = await process_widget_control_commands(full_text, "aion")
@@ -2921,11 +2834,6 @@ async def send_message(conv_id: str, body: MsgCreate):
                 "has_error": has_error,
                 "error_text": error_text if has_error else None,
             }
-
-            # 推送剧场指令结果到前端
-            if theater_updates:
-                tu_data = {'type': 'theater_update', 'updates': theater_updates, 'session_id': body.theater_session_id, 'msg_id': ai_msg_id}
-                await _q.put(tu_data)
 
             await emit_chat_debug(_q, debug_data, manager)
         except Exception:
@@ -4575,6 +4483,7 @@ async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
     history.insert(cap_idx + inject_offset, {"role": "user", "content": bg_block})
     history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到。"})
 
+    from context_builder import append_message_meta
     stamp_notice = build_user_read_stamp_notice(user_name, target["content"] or "", emoji=user_emoji)
     history.append({
         "role": "user",

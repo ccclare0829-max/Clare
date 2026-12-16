@@ -621,21 +621,6 @@ async def init_db():
             await db.execute("ALTER TABLE gifts ADD COLUMN sender TEXT DEFAULT 'aion'")
         except:
             pass
-        # ── 基金持仓表 ──
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS fund_holdings (
-                id TEXT PRIMARY KEY,
-                fund_code TEXT NOT NULL,
-                fund_name TEXT DEFAULT '',
-                shares REAL DEFAULT 0,
-                avg_cost REAL DEFAULT 0,
-                total_cost REAL DEFAULT 0,
-                warn_down REAL DEFAULT -3.0,
-                warn_up REAL DEFAULT 15.0,
-                created_at REAL NOT NULL
-            )
-        """)
-        await db.execute("CREATE INDEX IF NOT EXISTS idx_fund_holdings_code ON fund_holdings(fund_code)")
         # ── 娱乐室日志表 ──
         await db.execute("""
             CREATE TABLE IF NOT EXISTS playground_logs (
@@ -692,8 +677,6 @@ async def init_db():
             except:
                 pass
         await db.execute("CREATE INDEX IF NOT EXISTS idx_chatroom_msg_room ON chatroom_messages(room_id, created_at)")
-        from peer_dm import init_storage as init_peer_dm
-        await init_peer_dm(db)
         from chatroom_image_retry import init_storage as init_image_retries
         await init_image_retries(db)
         await db.execute("CREATE INDEX IF NOT EXISTS idx_chatroom_msg_created ON chatroom_messages(created_at DESC)")
