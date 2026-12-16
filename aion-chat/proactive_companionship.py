@@ -23,15 +23,20 @@ _SETTING_KEYS = {"aion": "proactive_companionship_aion_enabled"}
 
 
 def _actor_id(actor: str | None) -> str:
-    return "aion"
+    value = str(actor or "").strip().lower()
+    return "aion" if value in {"aion", "assistant", "main_ai"} else ""
 
 
 def is_proactive_enabled(actor: str) -> bool:
-    return bool(SETTINGS.get(_SETTING_KEYS[_actor_id(actor)], False))
+    actor_id = _actor_id(actor)
+    return bool(SETTINGS.get(_SETTING_KEYS[actor_id], False)) if actor_id else False
 
 
 def set_proactive_enabled(actor: str, enabled: bool) -> None:
-    SETTINGS[_SETTING_KEYS[_actor_id(actor)]] = bool(enabled)
+    actor_id = _actor_id(actor)
+    if not actor_id:
+        return
+    SETTINGS[_SETTING_KEYS[actor_id]] = bool(enabled)
     save_settings(SETTINGS)
 
 

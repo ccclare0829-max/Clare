@@ -51,7 +51,6 @@ class ProactiveCompanionshipTests(unittest.IsolatedAsyncioTestCase):
         pc.DB_PATH = self.db_path
         schedule_module.DB_PATH = self.db_path
         pc.SETTINGS["proactive_companionship_aion_enabled"] = True
-        pc.SETTINGS["proactive_companionship_connor_enabled"] = True
 
     async def asyncTearDown(self):
         pc.DB_PATH = self.old_db_path
@@ -94,9 +93,8 @@ class ProactiveCompanionshipTests(unittest.IsolatedAsyncioTestCase):
             )
             return [dict(row) for row in await cur.fetchall()]
 
-    async def test_user_message_clears_both_role_timers(self):
+    async def test_user_message_clears_the_single_companion_timer(self):
         await self._seed_timer("aion", "old-a")
-        await self._seed_timer("connor", "old-c")
 
         _, changed = await pc.process_visible_message_event({
             "type": "msg_created",
@@ -108,7 +106,6 @@ class ProactiveCompanionshipTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ai_message_replaces_only_its_own_timer_after_message_time(self):
         await self._seed_timer("aion", "old-a")
-        await self._seed_timer("connor", "old-c")
         created_at = 1_800_000_000.0
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute(
@@ -131,11 +128,10 @@ class ProactiveCompanionshipTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(changed)
         self.assertEqual(event["data"]["content"], "我过会儿再来")
         timers = await self._active_timers()
-        self.assertEqual([row["origin"] for row in timers], ["aion", "connor"])
-        aion_timer = next(row for row in timers if row["origin"] == "aion")
+        self.assertEqual(len(timers), 1)
+        self.assertEqual(timers[0]["origin"], "aion")
         expected = datetime.fromtimestamp(created_at + 7 * 60).strftime("%Y-%m-%d %H:%M:%S")
-        self.assertEqual(aion_timer["trigger_at"], expected)
-        self.assertEqual(next(row for row in timers if row["origin"] == "connor")["id"], "old-c")
+        self.assertEqual(timers[0]["trigger_at"], expected)
 
         async with aiosqlite.connect(self.db_path) as db:
             cur = await db.execute("SELECT content FROM messages WHERE id='a1'")
@@ -147,14 +143,12 @@ class ProactiveCompanionshipTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await pc.claim_proactive_timer("due-a"))
         self.assertFalse(await pc.claim_proactive_timer("due-a"))
 
-    async def test_direct_external_contact_cancels_only_own_stale_followup(self):
+    async def test_recent_external_contact_cancels_stale_followup(self):
         from unittest.mock import patch
         import time
         await self._seed_timer('aion','due-a','2000-01-01 00:00:00')
-        await self._seed_timer('connor','due-c','2000-01-01 00:00:00')
-        with patch('external_activity.last_interaction',side_effect=lambda actor: time.time()+1 if actor=='aion' else 0):
+        with patch('external_activity.last_interaction', side_effect=lambda actor: time.time() + 1):
             self.assertFalse(await pc.claim_proactive_timer('due-a'))
-            self.assertTrue(await pc.claim_proactive_timer('due-c'))
 
     async def test_schedule_tick_dispatches_due_proactive_timer_through_monitor_capture(self):
         await self._seed_timer("aion", "due-a", "2000-01-01 00:00:00")
