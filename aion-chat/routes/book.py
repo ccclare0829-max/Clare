@@ -633,23 +633,23 @@ async def annotate_segment(book_id: str, ch_idx: int, body: AnnotateRequest):
 
     async def generate():
         async with lock:
-            yield "data: " + json.dumps({"type": "start", "segment_index": seg_idx}) + "\\n\\n"
+            yield "data: " + json.dumps({"type": "start", "segment_index": seg_idx}) + "\n\n"
             result_text, error = await _run_aion_annotation(messages, model_key)
             if error:
-                yield "data: " + json.dumps({"type": "aion_error", "message": error}) + "\\n\\n"
+                yield "data: " + json.dumps({"type": "aion_error", "message": error}) + "\n\n"
             else:
                 result = _parse_annotation_json(result_text, start_p, end_p)
                 if result:
                     await _save_annotations(book_id, ch_idx, seg_idx, result, annotator="aion", expected_chapter_id=chapter["id"])
-                    yield "data: " + json.dumps({"type": "aion_result", "annotations": result["annotations"], "summary": result["summary"], "segment_index": seg_idx}) + "\\n\\n"
+                    yield "data: " + json.dumps({"type": "aion_result", "annotations": result["annotations"], "summary": result["summary"], "segment_index": seg_idx}) + "\n\n"
                 else:
-                    yield "data: " + json.dumps({"type": "aion_error", "message": f"{ai_name} 返回格式解析失败"}) + "\\n\\n"
+                    yield "data: " + json.dumps({"type": "aion_error", "message": f"{ai_name} 返回格式解析失败"}) + "\n\n"
             async with get_db() as db:
                 if not await _chapter_matches(db, book_id, ch_idx, chapter["id"]):
-                    yield "data: " + json.dumps({"type": "error", "message": "章节已更新，请重新打开本章"}) + "\\n\\n"
+                    yield "data: " + json.dumps({"type": "error", "message": "章节已更新，请重新打开本章"}) + "\n\n"
                     return
             await _update_segment_status(book_id, ch_idx, seg_idx, "done", expected_chapter_id=chapter["id"], pending_annotators=[])
-            yield "data: {\\"type\\": \\"done\\"}\\n\\n"
+            yield 'data: {"type": "done"}\n\n'
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 
