@@ -11,7 +11,7 @@ from autonomy_niches import (
     set_niche_card_mentioned,
 )
 from autonomy_state import (
-    ACTOR_IDS,
+    ACTIVE_ACTOR_IDS,
     autonomy_status_payload,
     get_actor_config,
     update_actor_config,
@@ -39,7 +39,7 @@ class RelationshipDateUpdate(BaseModel):
 
 def _actor(value: str) -> str:
     actor = str(value or "").strip().lower()
-    if actor not in ACTOR_IDS:
+    if actor not in ACTIVE_ACTOR_IDS:
         raise HTTPException(status_code=404, detail="unknown actor")
     return actor
 
@@ -50,6 +50,7 @@ async def read_autonomy_status():
     payload["actions"] = [
         {"key": key, "label": label}
         for key, label in ACTION_DEFS.items()
+        if key not in {"role_chat", "peer_dm"}
     ]
     return payload
 
