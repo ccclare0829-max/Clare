@@ -24,6 +24,7 @@ from web_search import WEB_SEARCH_CMD_PATTERN, clean_web_command_text, is_web_se
 from ws import manager
 from autonomy_state import (
     ACTOR_IDS,
+    ACTIVE_ACTOR_IDS,
     CHAT_QUIET_MINUTES,
     claim_due_wake,
     defer_actor_wake,
@@ -77,18 +78,21 @@ QUIET_ACTIONS = (
     "home_dynamics",
     "xhs_roam",
     "taobao_roam",
+    "peer_dm",
     "friend_visit",
     "board_check",
     "board_visit",
     "doodle_board",
     "seeky_interaction",
 )
-INTERACTIVE_ACTIONS = ("private_chat", "wish_pool")
+INTERACTIVE_ACTIONS = ("private_chat", "role_chat", "wish_pool")
 
 
 ACTION_DEFS = {
     "rest": "什么都不做，继续休息",
     "private_chat": "主动联系用户说点此刻想说的话",
+    "role_chat": "在群聊里和另一位 AI 聊聊",
+    "peer_dm": "私下和另一位 AI 聊聊",
     "seeky_interaction": "和宠物鲸鱼 Seeky 互动",
     "billiards_play": "邀请你一起打一局休闲台球（算法负责击球，可以边打边聊）",
     "home_dynamics": "查看近期家庭动态",
@@ -841,6 +845,8 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         key for key in ACTION_DEFS
         if bool(cfg.get("actions", {}).get(key, key == "rest"))
     ]
+    if actor == "aion":
+        enabled = [key for key in enabled if key not in {"role_chat", "peer_dm"}]
     unseen_photos: int | None = None
     if "album_browse" in enabled:
         store = get_album_store()
@@ -2955,7 +2961,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
 class IdleAutonomyManager:
     def __init__(self):
         self._task: asyncio.Task | None = None
-        self._locks = {actor: asyncio.Lock() for actor in ACTOR_IDS}
+        self._locks = {actor: asyncio.Lock() for actor in ACTIVE_ACTOR_IDS}
 
     def start(self):
         if not self._task or self._task.done():
@@ -2969,14 +2975,14 @@ class IdleAutonomyManager:
         while True:
             try:
                 await asyncio.sleep(30)
-                await asyncio.gather(*(self.run_actor_once(actor, manual=False) for actor in ACTOR_IDS))
+                await asyncio.gather(*(self.run_actor_once(actor, manual=False) for actor in ACTIVE_ACTOR_IDS))
             except asyncio.CancelledError:
                 break
             except Exception as exc:
                 print(f"[idle_autonomy] error: {exc}")
 
     async def run_actor_once(self, actor: str, *, manual: bool = False) -> dict:
-        if actor not in ACTOR_IDS:
+        if actor not in ACTIVE_ACTOR_IDS:
             return {"ok": False, "error": "unknown actor"}
         lock = self._locks[actor]
         if lock.locked():
