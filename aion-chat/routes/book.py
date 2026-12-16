@@ -19,10 +19,10 @@ from pydantic import BaseModel
 
 from config import DATA_DIR, load_worldbook, MODELS, DEFAULT_MODEL
 from database import get_db
-from ai_providers import stream_ai, CLI_STATUS_PREFIX
+from ai_providers import stream_ai
 from book import parse_epub, delete_book_files, build_annotate_text, BOOKS_DIR, _compute_segments, split_long_paragraphs
 from context_builder import fetch_merged_timeline, render_merged_timeline
-from chatroom import stream_connor_cli, check_connor_online, _read_connor_persona, load_chatroom_config, resolve_aion_model_with_pool
+from chatroom import load_chatroom_config, resolve_aion_model_with_pool
 import reading_tts
 
 router = APIRouter()
@@ -67,8 +67,8 @@ def _speech_dir(book_id: str, title: str = ''):
 
 
 async def _speech_plan(book_id: str, ch_idx: int, narrator: str):
-    if narrator not in ('aion', 'connor'):
-        raise HTTPException(400, '请选择朗读伴侣')
+    if narrator != 'aion':
+        raise HTTPException(400, '当前只有一个朗读角色')
     data = await get_chapter(book_id, ch_idx)
     cache_dir = _speech_dir(book_id, data.get('book_title') or '')
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -241,7 +241,7 @@ def chapter_readers(segments, rows):
     for row in rows:
         index = row['segment_index']
         actor = row['annotator'] or 'aion'
-        if actor in ('aion', 'connor') and 0 <= index < len(segments) and actor not in segments[index].get('pending_annotators', []):
+        if actor == 'aion' and 0 <= index < len(segments) and actor not in segments[index].get('pending_annotators', []):
             readers[index].add(actor)
     return readers
 
@@ -250,12 +250,12 @@ def _show_read_progress(book_id, chapter, rows):
     segments = json.loads(chapter['segments_meta'])
     readers = chapter_readers(segments, rows)
     chapter['segments_meta'] = segments
-    chapter['read_counts'] = {actor: sum(actor in group for group in readers) for actor in ('aion', 'connor')}
+    chapter['read_counts'] = {'aion': sum('aion' in group for group in readers)}
     for i, (segment, group) in enumerate(zip(segments, readers)):
         lock = _annotating_locks.get(f"{book_id}:{chapter['chapter_index']}:{i}")
-        if len(group) < 2 and segment.get('status') == 'annotating' and lock and lock.locked():
+        if not group and segment.get('status') == 'annotating' and lock and lock.locked():
             continue
-        segment['status'] = 'done' if len(group) == 2 else 'partial' if group else 'not_sent'
+        segment['status'] = 'done' if 'aion' in group else 'not_sent'
 
 
 @router.get("/api/books/{book_id}")
@@ -389,13 +389,13 @@ async def get_chapter(book_id: str, ch_idx: int):
 
     # 解析批注（按 annotator 分组）
     aion_annotations_map = {}  # p_idx -> annotation
-    connor_annotations_map = {}
     aion_summaries = []
-    connor_summaries = []
     for ann in annotations_raw:
         annotator = ann.get('annotator', 'aion')
-        target_map = aion_annotations_map if annotator == 'aion' else connor_annotations_map
-        target_summaries = aion_summaries if annotator == 'aion' else connor_summaries
+        if annotator != 'aion':
+            continue
+        target_map = aion_annotations_map
+        target_summaries = aion_summaries
         try:
             ann_list = json.loads(ann['annotations'])
             for a in ann_list:
@@ -429,23 +429,17 @@ async def get_chapter(book_id: str, ch_idx: int):
             "answer": hl['answer'],
             "created_at": hl['created_at'],
             "annotator": hl.get('annotator', 'aion'),
-            "connor_answer": hl.get('connor_answer', ''),
         })
 
     wb = load_worldbook()
-    cfg = load_chatroom_config()
-    connor_name = cfg.get("connor_name", "Connor")
     return {
         "chapter": chapter,
         "book_title": book_info['title'] if book_info else '',
         "annotations": aion_annotations_map,
-        "connor_annotations": connor_annotations_map,
         "summaries": aion_summaries,
-        "connor_summaries": connor_summaries,
         "highlights": highlights,
         "ai_name": wb.get("ai_name", "AI"),
         "user_name": wb.get("user_name", "你"),
-        "connor_name": connor_name,
     }
 
 
@@ -522,8 +516,6 @@ class HighlightCreate(BaseModel):
     end_offset: int
     question: str
     answer: str
-    annotator: Optional[str] = 'aion'  # 'aion', 'connor', 'group'
-    connor_answer: Optional[str] = ''
 
 @router.post("/api/books/{book_id}/chapters/{ch_idx}/highlights")
 async def create_highlight(book_id: str, ch_idx: int, body: HighlightCreate):
@@ -538,7 +530,7 @@ async def create_highlight(book_id: str, ch_idx: int, body: HighlightCreate):
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (book_id, ch_idx, body.selected_text, body.start_p, body.start_offset,
               body.end_p, body.end_offset, body.question, body.answer, time.time(),
-              body.annotator, body.connor_answer))
+              'aion', ''))
         await db.commit()
         return {"ok": True, "id": cursor.lastrowid}
 
@@ -658,7 +650,7 @@ async def annotate_segment(book_id: str, ch_idx: int, body: AnnotateRequest):
                                               prev_summaries, start_p, end_p, chat_context, book_title, book_author, theater_novel=book_id.startswith('theater_'))
 
     # 检查 Connor 是否可用
-    connor_available = await _is_connor_available()
+    connor_available = False
 
     # SSE 流式返回
     async def generate():
@@ -753,7 +745,7 @@ async def annotate_all_segments(book_id: str, ch_idx: int, body: AnnotateAllRequ
         raise HTTPException(500, "没有可用的 AI 模型")
 
     # 预先检测 Connor 可用性（整个批注流程中只检查一次）
-    connor_available = await _is_connor_available()
+    connor_available = False
 
     # The worker owns model calls and persistence; closing SSE only detaches a viewer.
     key = (book_id, ch_idx, chapter['id'])
@@ -768,7 +760,7 @@ async def annotate_all_segments(book_id: str, ch_idx: int, body: AnnotateAllRequ
 
         async def run():
             try:
-                emit(dict(type='start', total_segments=total, connor_available=connor_available))
+                emit(dict(type='start', total_segments=total))
                 for seg_idx, seg in enumerate(segments_meta):
                     lock_key = f"{book_id}:{ch_idx}:{seg_idx}"
                     lock = _annotating_locks.setdefault(lock_key, asyncio.Lock())
@@ -782,18 +774,18 @@ async def annotate_all_segments(book_id: str, ch_idx: int, body: AnnotateAllRequ
                             meta = await (await db.execute('SELECT segments_meta FROM book_chapters WHERE id=?', (chapter['id'],))).fetchone()
                             pending = json.loads(meta[0])[seg_idx].get('pending_annotators', [])
                         saved = {r[0]: dict(annotations=json.loads(r[1]), summary=r[2] or '') for r in rows}
-                        required = ['aion', 'connor'] if connor_available else ['aion']
+                        required = ['aion']
                         missing = required if body.reread else [who for who in required if who not in saved or who in pending]
                         results = dict(saved)
                         if missing:
                             await _update_segment_status(book_id, ch_idx, seg_idx, 'annotating', expected_chapter_id=chapter['id'],
-                                                         pending_annotators=missing + [who for who in pending if who not in required])
+                                                         pending_annotators=missing)
                             emit(dict(type='segment_start', segment_index=seg_idx, total=total))
                             start_p, end_p = seg['start_p'], seg['end_p']
                             annotate_text = build_annotate_text(paragraphs, start_p, end_p, seg)
                             prev = await _get_prev_summaries(book_id, ch_idx, limit=3)
                             context = await _get_chat_context_merged(limit=15)
-                            names = {'aion': wb.get('ai_name', 'AI'), 'connor': load_chatroom_config().get('connor_name', 'Connor')}
+                            names = {'aion': wb.get('ai_name', 'AI')}
 
                             async def annotate(who):
                                 try:
@@ -820,15 +812,14 @@ async def annotate_all_segments(book_id: str, ch_idx: int, body: AnnotateAllRequ
                         else:
                             complete = True
                         # A temporarily unavailable companion may still have a pending reread.
-                        complete = complete and not any(who not in required for who in pending)
-                        status = 'done' if complete and {'aion', 'connor'} <= results.keys() else 'partial'
+                        complete = complete
+                        status = 'done' if complete and 'aion' in results else 'partial'
                         if not await _update_segment_status(book_id, ch_idx, seg_idx, status, expected_chapter_id=chapter['id']):
                             raise RuntimeError('章节已更新，请重新打开本章')
                         emit(dict(type='segment_done', segment_index=seg_idx, status=status,
                                   aion_annotations=results.get('aion', {}).get('annotations', []),
                                   aion_summary=results.get('aion', {}).get('summary', ''),
-                                  connor_annotations=results.get('connor', {}).get('annotations', []),
-                                  connor_summary=results.get('connor', {}).get('summary', '')))
+                                  ))
                 emit(dict(type='done'))
             except Exception as exc:
                 logger.exception('Co-reading stopped: %s chapter=%s', book_id, ch_idx)
@@ -860,16 +851,6 @@ async def annotate_all_segments(book_id: str, ch_idx: int, body: AnnotateAllRequ
 
 # ── 内部辅助函数 ──────────────────────────────────
 
-async def _is_connor_available() -> bool:
-    """检查 Connor 是否可用（persona 文件存在 + CLI 路径存在）"""
-    try:
-        persona = _read_connor_persona()
-        if not persona:
-            return False
-        cli_path = Path(__file__).parent.parent.parent / "Connor-Codex" / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
-        return cli_path.exists()
-    except Exception:
-        return False
 
 
 async def _get_chat_context_merged(limit: int = 15) -> list:
@@ -900,27 +881,6 @@ async def _run_aion_annotation(messages: list, model_key: str) -> tuple[str, str
         return "", str(e)
 
 
-async def _run_connor_annotation(messages: list) -> tuple[str, str]:
-    """执行 Connor 批注，根据 connor_model 配置或随机池选择模型，返回 (full_text, error_msg)"""
-    try:
-        from routes.chatroom import _resolve_connor_chat_model
-
-        cfg = load_chatroom_config()
-        _connor_key, _ = _resolve_connor_chat_model(cfg.get("connor_model"), allow_random=True)
-        full_text = ""
-        if _connor_key == "Codex":
-            async for chunk in stream_connor_cli(messages=messages):
-                if chunk.startswith(CLI_STATUS_PREFIX):
-                    continue
-                full_text += chunk
-        else:
-            async for chunk in stream_ai(messages, _connor_key, {}):
-                if chunk.startswith(CLI_STATUS_PREFIX):
-                    continue
-                full_text += chunk
-        return full_text, ""
-    except Exception as e:
-        return "", str(e)
 
 
 def _build_annotate_messages(wb: dict, text: str, ch_title: str,
@@ -967,46 +927,6 @@ def _build_annotate_messages(wb: dict, text: str, ch_title: str,
     return messages
 
 
-def _build_connor_annotate_messages(wb: dict, text: str, ch_title: str,
-                                     prev_summaries: list, start_p: int, end_p: int,
-                                     chat_context: list = None, book_title: str = '未知', book_author: str = '未知作者', theater_novel: bool = False) -> list:
-    """构建 Connor 的批注 messages（使用 Connor 人设）"""
-    cfg = load_chatroom_config()
-    connor_name = cfg.get("connor_name", "Connor")
-    user_name = wb.get("user_name", "你")
-    connor_persona = _read_connor_persona()
-    user_persona = wb.get("user_persona", "")
-
-    system_parts = []
-    if connor_persona:
-        system_parts.append(f"【你的人设】\n{connor_persona}")
-    if user_persona:
-        system_parts.append(f"【{user_name}的信息】\n{user_persona}")
-
-    now_str = datetime.now().strftime("%Y年%m月%d日 %H:%M")
-    system_parts.append(f"【当前时间】{now_str}")
-
-    system_parts.append(f"【书籍信息】\n书名：{book_title}\n作者：{book_author or '未知作者'}")
-
-    template = THEATER_ANNOTATE_PROMPT_TEMPLATE if theater_novel else ANNOTATE_PROMPT_TEMPLATE
-    system_parts.append(template.format(user_name=user_name, book_title=book_title))
-
-    if prev_summaries:
-        ctx = "\n".join(f"- {s}" for s in prev_summaries)
-        system_parts.append(f"【之前章节摘要（供参考）】\n{ctx}")
-
-    if chat_context:
-        chat_lines = []
-        for m in chat_context:
-            role_label = connor_name if m['role'] == 'assistant' else user_name
-            chat_lines.append(f"{role_label}: {m['content']}")
-        system_parts.append(f"【你和{user_name}最近的聊天（供参考，了解当前状态和心情）】\n" + "\n".join(chat_lines))
-
-    messages = [
-        {"role": "user", "content": "\n\n".join(system_parts)},
-        {"role": "user", "content": f"这是「{ch_title}」的段落 P{start_p}-P{end_p}：\n\n{text}"},
-    ]
-    return messages
 
 
 def _parse_annotation_json(text: str, start_p: int, end_p: int) -> Optional[dict]:
