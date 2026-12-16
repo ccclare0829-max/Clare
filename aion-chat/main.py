@@ -130,7 +130,7 @@ codex_usage_monitor = UsageMonitor(query_codex_quota, "Codex")
 
 # ── 自动记忆总结定时任务 ──────────────────────────
 async def _auto_digest_loop():
-    """每 30 分钟检查一次，若用户已 30 分钟未发消息（Aion 私聊+群聊）则自动总结"""
+    """每 30 分钟检查一次，若用户已 30 分钟未发主聊天消息则自动总结"""
     import aiosqlite, time as _time
     while True:
         await asyncio.sleep(30 * 60)  # 30 分钟

@@ -68,7 +68,7 @@
     ├── image_gen.py               # AI 生图模块：Gemini 图片生成（SELFIE/DRAW 模式）
     ├── mcp_client.py              # MCP 连接管理器：管理多个 MCP Server 连接（HTTP/stdio）、工具发现、统一 call_tool 接口、转换 OpenAI tools 格式
     ├── context_builder.py          # 统一上下文构建：聊天时间线、能力块、记忆块与工具指令清理
-    ├── chatroom.py                # 旧版双伴侣聊天室内部模块：用户入口已停用，少量跨模块依赖待后续拆除
+    ├── chatroom.py                # 旧版双伴侣聊天室：用户入口、AI互聊和第二角色入口已停用；历史数据暂留，待拆除残余依赖后删除
     ├── routes/
     │   ├── __init__.py
     │   ├── book.py               # 阅读功能 API：书籍上传/列表/章节/进度/删除/图片/AI批注（单段+全章SSE）
@@ -89,7 +89,7 @@
     │   ├── fund.py               # 基金监控 API：持仓CRUD、配置开关、数据拉取、手动触发AI分析、缓存读取、历史走势
     │   ├── playground.py         # 娱乐室 API：MCP Server 连接/断开、tool calling 循环、SSE 流式行动日志、经历总结归档
     │   └── wallpaper.py          # 动态壁纸 API：文件列表/配置读写/上传/删除
-    │   └── chatroom.py           # 旧版聊天室 API 模块：当前未注册到 FastAPI，后续拆除内部依赖后删除
+    │   └── chatroom.py           # 旧版聊天室 API：未注册到 FastAPI，当前不对外提供，待清理残余内部调用后删除
     ├── activity.py               # 设备活动日志：JSONL 存储、自动清理（保留最近 3 小时）、PC 前台窗口采集（win32gui+psutil）、App 包名→中文名映射、10分钟窗口摘要（时长权重+carry-forward状态追溯）、AI联动开关+Prompt摘要生成
     ├── music.py                  # pyncm 封装层（搜索/歌曲详情/音频URL/MUSIC_U Cookie 登录/匿名登录）
     ├── README.md                 # 本文件
