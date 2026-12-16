@@ -4633,7 +4633,6 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     connor_msg_id = f"cm_{int(time.time() * 1000)}_c"
     await _q.put({"type": "connor_start", "id": connor_msg_id})
     kitchen_state = {}
-    peer_reply = WakePeerReply()
 
     full_text = ""
     has_error = False
@@ -4692,7 +4691,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         model_key=_resolve_connor_model(connor_model_key),
         tts_streamer=live_tts,
         transport_mode=transport_mode,
-        read_private_whispers=True,
+        read_private_whispers=False,
     )
     if transport_outcome.manual_retry_required or transport_outcome.result.stop_reason:
         await _save_chatroom_reply_failure(
