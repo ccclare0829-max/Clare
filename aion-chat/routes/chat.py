@@ -34,17 +34,12 @@ from message_reactions import (
 )
 from database import get_db
 from ws import manager
-from chatroom import pick_random_model_from_pool
 from system_logs import emit_chat_debug
 
 
 def _resolve_private_chat_model(fixed_model: str | None, *, allow_random: bool = True) -> tuple[str, bool]:
-    resolved_fixed = resolve_model_key(fixed_model)
-    if allow_random:
-        picked = pick_random_model_from_pool("aion", available_models=MODELS)
-        if picked:
-            return resolve_model_key(picked), True
-    return resolved_fixed, False
+    # One persistent agent; the user chooses the model explicitly per conversation.
+    return resolve_model_key(fixed_model), False
 
 
 async def _insert_private_assistant_message(db, *, msg_id: str, conv_id: str, content: str, created_at: float, attachments_json: str, reasoning_content: str, model_key: str = "") -> None:

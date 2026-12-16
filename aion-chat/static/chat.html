@@ -175,24 +175,7 @@
       <div data-chat-ambience></div>
       <label>模型</label>
       <select id="modelSelect" onchange="changeModel()"></select>
-      <div class="cam-section private-random-pool-section">
-        <div class="cam-toggle-row">
-          <span class="cam-toggle-label">🎲 随机模型池 <span id="privateRandomPoolStatus" class="private-random-pool-status">关闭</span></span>
-          <label class="toggle-switch">
-            <input type="checkbox" id="privateRandomPoolToggle" onchange="onPrivateRandomPoolToggle()">
-            <span class="toggle-slider"></span>
-          </label>
-        </div>
-        <details class="private-advanced-settings private-random-pool-fold" id="privateRandomPoolFold">
-          <summary>选择池内模型 <span id="privateRandomPoolSummary" class="private-random-pool-summary">未选择</span></summary>
-          <div class="private-random-pool-toolbar">
-            <span id="privateRandomPoolCount">已选 0 个</span>
-            <button type="button" class="private-random-pool-clear" onclick="clearPrivateRandomPool()">清空</button>
-          </div>
-          <div class="private-random-pool-list" id="privateRandomPoolList"></div>
-        </details>
-      </div>
-      <label>上下文数量</label>
+            <label>上下文数量</label>
       <div class="slider-row">
         <input type="range" id="contextSlider" min="1" max="100" value="30" oninput="document.getElementById('contextValue').textContent=this.value+'条'; localStorage.setItem('aion_context_limit', this.value)">
         <span class="slider-val" id="contextValue">30条</span>
@@ -410,7 +393,7 @@ window.AionSubPageNavigation = (() => {
 <script id="initial-desktop">
 function syncSubPageLayout(overlay, path) {
   overlay.classList.toggle('home-subpage', path === '/');
-  overlay.classList.toggle('immersive-subpage', ['/chatroom', '/wishes', '/texas-holdem', '/liars-dice', '/usage'].includes(path));
+  overlay.classList.toggle('immersive-subpage', ['/wishes', '/texas-holdem', '/liars-dice', '/usage'].includes(path));
 }
 
 // Start the desktop before any external chat script can block the parser.
@@ -445,7 +428,7 @@ function syncSubPageLayout(overlay, path) {
       // A fresh frame cannot expose the previous document during a slow request.
       const replacement = frame.cloneNode(false);
       replacement.removeAttribute('src');
-      const downloads = target.origin === location.origin && ['/chat', '/chatroom', '/album', '/theater'].includes(target.pathname);
+      const downloads = target.origin === location.origin && ['/chat', '/album', '/theater'].includes(target.pathname);
       replacement.setAttribute('sandbox', downloads ? sandbox + ' allow-downloads' : sandbox);
       delete replacement.dataset.navigationReady;
       delete replacement.dataset.navigationFailed;

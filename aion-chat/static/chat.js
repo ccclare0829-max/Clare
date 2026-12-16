@@ -5,7 +5,6 @@ let privateMessageRevision = 0;
 let serverMessageIds = new Set();
 let models = [];
 let privateModelReady = Promise.resolve();
-const DEPRECATED_MODEL_PROVIDERS = new Set(["gemini_cli"]);
 let sending = false;
 let streamingAiId = null;
 let privateTypingStatus = null;
@@ -13,8 +12,7 @@ let _abortController = null;  // 用于中止 AI 生成
 let camCheckMsgId = null;
 let poiSearchMsgId = null;
 let poiSearchCategories = null;
-let chatroomConfig = {};
-let proactiveCompanionshipStatus = { aion: false, connor: false };
+let proactiveCompanionshipStatus = { aion: false };
 
 function applyProactiveCompanionshipStatus(data) {
   for (const role of (data?.roles || [])) {
@@ -138,15 +136,11 @@ async function init() {
     const selected = conversations.find(c => c.id === currentConvId)?.model || $("modelSelect").value;
     renderModelSelect();
     if (selected) $("modelSelect").value = selected;
-    renderPrivateRandomPool();
   }).catch(e => console.warn('加载模型列表失败:', e));
   const bootstrap = Promise.all([
     api("GET", "/api/worldbook"),
     api("GET", "/api/conversations"),
   ]);
-  api("GET", "/api/chatroom/config")
-    .then(config => { applyPrivateRandomModelConfig(config); })
-    .catch(() => { chatroomConfig = {}; });
   loadProactiveCompanionshipStatus();
   [worldBook, conversations] = await bootstrap;
   const initParams = new URLSearchParams(location.search);
@@ -1243,9 +1237,8 @@ function _notifyVoiceCallPrivateTTSEnd() {
 }
 
 function enqueueTTSChunk(msgId, seq, url, createdAt, targetClientId, text = "", expressive = false, parentMsgId = "") {
-  const isChatroomTTS = msgId.startsWith('cm_');
   const voiceCallActive = !!(window.VoiceCall && window.VoiceCall.isActive && window.VoiceCall.isActive());
-  if (!expressive && !isChatroomTTS && !ttsEnabled && !voiceCallActive && !(typeof videoCall !== 'undefined' && videoCall.active)) return;
+  if (!expressive && !ttsEnabled && !voiceCallActive && !(typeof videoCall !== 'undefined' && videoCall.active)) return;
   if (parentMsgId && ttsSuppressedMsgIds.has(parentMsgId)) return;
   // 忽略小剧场的 TTS（tm_ 前缀），避免重复播放
   if (msgId.startsWith('tm_')) return;
@@ -1450,9 +1443,8 @@ async function playNextTTSChunk() {
     return;
   }
   ttsAudio.prefetchQueued?.(ttsChunkQueues, ttsPlayOrder);
-  const hasChatroomTTS = ttsPlayOrder.some(id => id.startsWith('cm_'));
   const voiceCallActive = !!(window.VoiceCall && window.VoiceCall.isActive && window.VoiceCall.isActive());
-  if (!hasChatroomTTS && !ttsEnabled && !Object.values(ttsChunkQueues).some(q => q.expressive) && !voiceCallActive && !(typeof videoCall !== 'undefined' && videoCall.active)) { clearTTSWaitTimer(); clearTTSStartTimer(); ttsAudio.endSpeech?.(); ttsPlaying = false; return; }
+  if (!ttsEnabled && !Object.values(ttsChunkQueues).some(q => q.expressive) && !voiceCallActive && !(typeof videoCall !== 'undefined' && videoCall.active)) { clearTTSWaitTimer(); clearTTSStartTimer(); ttsAudio.endSpeech?.(); ttsPlaying = false; return; }
 
   // 找到当前应该播放的 msgId
   while (ttsPlayOrder.length > 0) {
@@ -2108,10 +2100,6 @@ function handleSync(msg) {
     applyPrivateMessageReactionUpdate(msg.data);
     return;
   }
-  if (msg.type === 'chatroom_settings_updated' && msg.data?.config) {
-    applyPrivateRandomModelConfig(msg.data.config);
-    return;
-  }
   if (msg.type === 'rps_updated') { window.AionRps?.onUpdate(msg.data); return; }
   if (msg.type === 'chat_ambience') { window.AionAmbienceSync.receive(msg.data); return; }
   if (msg.type === 'generation_stopped') { _chatControl.remoteStop(msg.data); return; }
@@ -2244,8 +2232,7 @@ function handleSync(msg) {
     }
   } else if (type === "music") {
     // 通过 WebSocket 收到音乐卡片（语音发送 / 闹铃触发 / 定时监控）
-    // 忽略来自聊天室的音乐广播（聊天室有自己的播放器）
-    if (data.msg_id && !streamingAiId && data.source !== "chatroom") {
+    if (data.msg_id && !streamingAiId) {
       msgMusicCards[data.msg_id] = data.cards;
       renderMusicCards(data.msg_id);
       scrollBottom();
@@ -2425,101 +2412,6 @@ function renderModelSelect() {
   $("modelSelect").innerHTML = visibleModels.map(m =>
     `<option value="${m.key}">${m.key}</option>`
   ).join("");
-}
-
-function normalizePrivateRandomModels(list) {
-  if (!Array.isArray(list)) return [];
-  const seen = new Set();
-  const result = [];
-  for (const raw of list) {
-    const key = String(raw || '').trim();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    result.push(key);
-  }
-  return result;
-}
-
-function applyPrivateRandomModelConfig(cfg = {}) {
-  chatroomConfig = { ...(chatroomConfig || {}), ...(cfg || {}) };
-  const toggle = $('privateRandomPoolToggle');
-  if (toggle && cfg.aion_random_model_enabled !== undefined) {
-    toggle.checked = !!cfg.aion_random_model_enabled;
-  }
-  renderPrivateRandomPool();
-}
-
-function renderPrivateRandomPool() {
-  const listEl = $('privateRandomPoolList');
-  const toggle = $('privateRandomPoolToggle');
-  const statusEl = $('privateRandomPoolStatus');
-  const summaryEl = $('privateRandomPoolSummary');
-  const countEl = $('privateRandomPoolCount');
-  const enabled = !!(chatroomConfig?.aion_random_model_enabled);
-  const selectedList = normalizePrivateRandomModels(chatroomConfig?.aion_random_models);
-  const selectedSet = new Set(selectedList);
-  if (toggle) toggle.checked = enabled;
-  if (listEl) {
-    const visibleKeys = normalizePrivateRandomModels([
-      ...models.filter(m => !DEPRECATED_MODEL_PROVIDERS.has(m.provider)).map(m => m.key),
-      ...selectedList,
-    ]);
-    listEl.innerHTML = visibleKeys.length
-      ? visibleKeys.map(key => {
-          const checked = selectedSet.has(key);
-          return `<label class="private-random-pool-option${checked ? ' selected' : ''}"><input type="checkbox" value="${escHtml(key)}"${checked ? ' checked' : ''} onchange="onPrivateRandomPoolModelChange()"><span>${escHtml(key)}</span></label>`;
-        }).join('')
-      : '<div style="font-size:11px;color:var(--text3)">暂无可选模型</div>';
-  }
-  if (countEl) countEl.textContent = `已选 ${selectedList.length} 个`;
-  if (summaryEl) summaryEl.textContent = selectedList.length ? `已选 ${selectedList.length} 个` : '未选择';
-  if (statusEl) {
-    statusEl.className = 'private-random-pool-status';
-    if (!enabled) {
-      statusEl.textContent = '关闭';
-    } else if (!selectedList.length) {
-      statusEl.textContent = '已开启 · 请选模型';
-      statusEl.classList.add('warn');
-    } else {
-      statusEl.textContent = `已开启 · ${selectedList.length} 个`;
-      statusEl.classList.add('on');
-    }
-  }
-}
-
-async function savePrivateRandomPoolConfig(enabled, selectedModels) {
-  const payload = {
-    aion_random_model_enabled: !!enabled,
-    aion_random_models: normalizePrivateRandomModels(selectedModels),
-  };
-  chatroomConfig = { ...(chatroomConfig || {}), ...payload };
-  renderPrivateRandomPool();
-  try {
-    const res = await api('PUT', '/api/chatroom/config', payload);
-    if (res?.config) applyPrivateRandomModelConfig(res.config);
-  } catch (e) {
-    showToast?.('随机模型池保存失败');
-  }
-}
-
-function onPrivateRandomPoolToggle() {
-  const enabled = !!$('privateRandomPoolToggle')?.checked;
-  const selected = normalizePrivateRandomModels(chatroomConfig?.aion_random_models);
-  const fold = $('privateRandomPoolFold');
-  if (enabled && !selected.length && fold) fold.open = true;
-  savePrivateRandomPoolConfig(enabled, selected);
-}
-
-function onPrivateRandomPoolModelChange() {
-  const listEl = $('privateRandomPoolList');
-  const selected = listEl
-    ? [...listEl.querySelectorAll('input[type="checkbox"]:checked')].map(el => el.value)
-    : [];
-  savePrivateRandomPoolConfig(!!$('privateRandomPoolToggle')?.checked, selected);
-}
-
-function clearPrivateRandomPool() {
-  savePrivateRandomPoolConfig(!!$('privateRandomPoolToggle')?.checked, []);
 }
 
 function renderConvList() {
@@ -3467,8 +3359,6 @@ function openAttentionConversation(callUrl) {
     closeSubPage(true);
     const id = url.searchParams.get('conv');
     if (id && id !== currentConvId) selectConv(id);
-  } else if (url.pathname === '/chatroom') {
-    openSubPage(url.pathname + url.search);
   } else return false;
   return true;
 }
@@ -6606,7 +6496,7 @@ function shouldNavigatePersistentSubPage(frame, url) {
 
 function isPersistentSubPage(url) {
   const path = subPagePath(url);
-  return path === '/' || path === '/chatroom' || path === '/health' || path === '/music-station'
+  return path === '/' || path === '/health' || path === '/music-station'
     || path === '/schedule' || path === '/kitchen'
     || ['/toys/svakom','/toys/ankni','/toys/sosexy'].includes(path) || path === '/memory' || path === '/family-dynamics';
 }
@@ -6701,14 +6591,10 @@ function getSubPageFrame(url) {
     return transientSubPageFrame;
   }
   let frame = persistentSubPageFrames.get(path);
-  if (path === '/chatroom' && frame?.dataset.navigationReady === '1') {
-    try { if (frame.contentWindow?.openChatroomRoute?.(url)) return frame; } catch (_) {}
-  }
   if (!frame) {
     frame = document.createElement('iframe');
     frame.className = 'sub-page-frame';
     frame.setAttribute('sandbox', 'allow-same-origin allow-scripts allow-forms allow-popups allow-modals');
-    if (path === '/chatroom' && new URL(url, location.origin).origin === location.origin) frame.sandbox.add('allow-downloads');
     frame.setAttribute('allow', path.startsWith('/toys/') ? 'autoplay; bluetooth' : 'autoplay');
     frame.dataset.persistentPath = path;
     attachSubPageFrameLoad(frame);
@@ -6749,7 +6635,7 @@ function returnFromToyControls() {
   let target = '/';
   try {
     const url = new URL(requested, location.origin);
-    if (url.origin === location.origin && ['/', '/chat', '/chatroom'].includes(url.pathname)) {
+    if (url.origin === location.origin && ['/', '/chat'].includes(url.pathname)) {
       target = url.pathname + url.search;
     }
   } catch (_) {}
@@ -6982,7 +6868,6 @@ window.handleAionIncomingShare = function(rawText) {
       <div class="xhs-share-preview" id="xhsSharePreview"></div>
       <div class="xhs-share-actions">
         <button type="button" class="primary" id="xhsShareToPrivateBtn"></button>
-        <button type="button" class="secondary" id="xhsShareToRoomBtn">发到聊天室（群聊 / Connor）</button>
         <button type="button" class="secondary" id="xhsShareCancelBtn">取消</button>
       </div>
     </div>`;
@@ -7006,15 +6891,6 @@ window.handleAionIncomingShare = function(rawText) {
       _updateSendBtnState();
       input.focus();
     }
-  };
-  overlay.querySelector('#xhsShareToRoomBtn').onclick = () => {
-    overlay.classList.remove('show');
-    try { sessionStorage.setItem('aion_pending_share_text', text); } catch (_) {}
-    openSubPage('/chatroom');
-    const frame = persistentSubPageFrames.get('/chatroom');
-    try {
-      frame?.contentWindow?.postMessage({ type: 'aion-incoming-share', text }, location.origin);
-    } catch (_) {}
   };
   overlay.querySelector('#xhsShareCancelBtn').onclick = () => {
     overlay.classList.remove('show');
