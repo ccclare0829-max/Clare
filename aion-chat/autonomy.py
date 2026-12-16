@@ -18,7 +18,6 @@ from active_window_state import last_user_private_conversation
 from link_preview import build_link_preview_attachments, strip_urls_for_message
 from lounge_friends import LoungeFriend, redact_visitor_key
 from lounge_visit_reporting import publish_outbound_report
-from peer_dm import start_peer_dm
 from tts import synthesize_message_tts_later
 from web_search import WEB_SEARCH_CMD_PATTERN, clean_web_command_text, is_web_search_available, run_web_commands
 from ws import manager
@@ -78,21 +77,18 @@ QUIET_ACTIONS = (
     "home_dynamics",
     "xhs_roam",
     "taobao_roam",
-    "peer_dm",
     "friend_visit",
     "board_check",
     "board_visit",
     "doodle_board",
     "seeky_interaction",
 )
-INTERACTIVE_ACTIONS = ("private_chat", "role_chat", "wish_pool")
+INTERACTIVE_ACTIONS = ("private_chat", "wish_pool")
 
 
 ACTION_DEFS = {
     "rest": "什么都不做，继续休息",
     "private_chat": "主动联系用户说点此刻想说的话",
-    "role_chat": "在群聊里和另一位 AI 聊聊",
-    "peer_dm": "私下和另一位 AI 聊聊",
     "seeky_interaction": "和宠物鲸鱼 Seeky 互动",
     "billiards_play": "邀请你一起打一局休闲台球（算法负责击球，可以边打边聊）",
     "home_dynamics": "查看近期家庭动态",
@@ -707,21 +703,6 @@ async def _recent_actor_actions(actor: str, limit: int = 20) -> list[dict]:
                     })
             except Exception:
                 pass
-            try:
-                cur = await db.execute(
-                    "SELECT created_at FROM chatroom_messages "
-                    "WHERE room_id='cr_peer_dm' AND sender=? AND id LIKE 'peer_%_01' "
-                    "ORDER BY created_at DESC LIMIT 5",
-                    (actor,),
-                )
-                for row in await cur.fetchall():
-                    items.append({
-                        "action": "peer_dm",
-                        "title": f"{_actor_label(actor)}和另一位 AI 私聊了一次",
-                        "created_at": float(row["created_at"] or 0.0),
-                    })
-            except Exception:
-                pass
     except Exception:
         return []
     items.sort(key=lambda item: item["created_at"], reverse=True)
@@ -850,8 +831,6 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         key for key in ACTION_DEFS
         if bool(cfg.get("actions", {}).get(key, key == "rest"))
     ]
-    if actor == "aion":
-        enabled = [key for key in enabled if key not in {"role_chat", "peer_dm"}]
     unseen_photos: int | None = None
     if "album_browse" in enabled:
         store = get_album_store()
@@ -977,7 +956,6 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
             mood_status_hint = f"\n\n{mood_status_block}"
     except Exception:
         pass
-    peer_hint = "，peer_dm 私下找另一位 AI（夜里用户睡着时也可聊）" if "peer_dm" in offered else ""
     instruction = (
         "[空闲自主行动]\n"
         f"用户已经 {_idle_duration_text(idle_minutes)}没有发送新消息。"
@@ -986,7 +964,7 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         f"{rest_hint}{mood_status_hint}\n\n"
         f"{options}{recent_hint}{niche_hint}\n\n"
         "reason 填写你选择它的真实动机。"
-        f"聊天动作（private_chat 找用户，role_chat 群聊找另一位 AI{peer_hint}）的 message 是实际发送的正式聊天正文，"
+        "private_chat 的 message 是实际发送给用户的正式聊天正文，"
         "请以你自身人格自然表达，不要写成行动说明，也不要刻意压短；选 billiards_play 邀请打台球时，也可顺手在 message 里填一句自然的群聊邀约；其他动作的 message 留空。\n"
         '格式：{"action":"上面的key之一","reason":"选择理由","message":"聊天或约球的正文，其他动作为空"}'
     )
@@ -1005,12 +983,12 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         return {"action": action, "reason": str(data.get("reason") or "").strip(), "message": ""}
     message = data.get("message")
     message = message.strip() if isinstance(message, str) else ""
-    chat_action = action in {"private_chat", "role_chat", "peer_dm"}
+    chat_action = action == "private_chat"
     if chat_action and not message:
         return fallback
     return {
         "action": action,
-        "reason": "" if action == "peer_dm" else str(data.get("reason") or "").strip(),
+        "reason": str(data.get("reason") or "").strip(),
         "message": message if (chat_action or action == "billiards_play") else "",
     }
 
@@ -2792,14 +2770,6 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
     action = selected["action"]
     actor_name = _actor_label(actor)
     session_id = f"journey_{actor}_{int(time.time() * 1000)}_{time.time_ns() % 100000}"
-    if action == "peer_dm":
-        # The peer thread is this action's record. Family events also go to the
-        # live activity feed, so keep both the selection and the result private.
-        try:
-            await start_peer_dm(actor, selected["message"], trigger_id=f"idle:{actor}:{wake_id or session_id}")
-        except Exception as exc:
-            return {"ok": False, "actor": actor, "action": action, "error": type(exc).__name__}
-        return {"ok": True, "actor": actor, "action": action}
     await append_idle_event(
         actor, "select", f"{actor_name}进行了空闲行动",
         selected.get("reason", ""),

@@ -140,8 +140,7 @@ from active_memory_search import (
     search_actor_memories,
 )
 
-from peer_dm import ROOM_ID as PEER_ROOM_ID
-from peer_dm_wake import WakePeerReply
+PEER_ROOM_ID = "cr_peer_dm"
 
 
 async def _protect_peer_history(request: Request):
@@ -836,13 +835,6 @@ async def _send_private_whisper(who_identity: str, content: str):
         return await _send_connor_private_whisper(content)
     else:
         return await _send_aion_private_whisper(content)
-
-
-async def _deliver_group_peer_reply(reply, room_id, actor, msg_id, result, usage_meta):
-    if is_capability_enabled("private_whisper") and await _get_room_type(room_id) == "group":
-        await reply.dispatch(actor, msg_id, result, usage_meta)
-    else:
-        usage_meta.pop("reasoning_content", None)
 
 
 async def _process_chatroom_commands(
@@ -4442,7 +4434,6 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     aion_msg_id = f"cm_{int(time.time() * 1000)}_a"
     await _q.put({"type": "aion_start", "id": aion_msg_id})
     kitchen_state = {}
-    peer_reply = WakePeerReply()
 
     full_text = ""
     has_error = False
@@ -4474,7 +4465,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
             usage_meta.pop("provider_error", None)
             _mark_first_text = model_started()
             async for chunk in kitchen_stream(aion_history,
-                    lambda prompts: peer_reply.public_stream(stream_ai(prompts, model_key, usage_meta)),
+                    lambda prompts: stream_ai(prompts, model_key, usage_meta),
                     actor='aion', scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state, model_key=model_key):
                 if usage_meta.get("provider_error"):
                     raise RuntimeError(usage_meta["provider_error"])
@@ -4500,7 +4491,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
         model_key=model_key,
         tts_streamer=live_tts,
         transport_mode=transport_mode,
-        read_private_whispers=True,
+        read_private_whispers=False,
     )
     if transport_outcome.manual_retry_required or transport_outcome.result.stop_reason:
         await _save_chatroom_reply_failure(
@@ -4513,11 +4504,6 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
         )
         return digest_out
     stream_result = transport_outcome.result
-    if peer_reply.has_private:
-        await _deliver_group_peer_reply(peer_reply, room_id, "aion", aion_msg_id, stream_result, usage_meta)
-        if not stream_result.committed_text.strip():
-            await _q.put({"type": "aion_done", "message": None, "silent": True})
-            return digest_out
     full_text = stream_result.committed_text
     safety_notice = stream_result.notice
     has_error = stream_result.stop_reason is not None
@@ -4680,7 +4666,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
             usage_meta.pop("provider_error", None)
             _mark_first_text = model_started()
             async for chunk in kitchen_stream(connor_history,
-                    lambda prompts: peer_reply.public_stream(_stream_connor_model(prompts, connor_model_key, usage_meta)),
+                    lambda prompts: _stream_connor_model(prompts, connor_model_key, usage_meta),
                     actor='connor', scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state, model_key=connor_model_key):
                 if usage_meta.get("provider_error"):
                     raise RuntimeError(usage_meta["provider_error"])
@@ -4719,11 +4705,6 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         )
         return digest_out
     stream_result = transport_outcome.result
-    if peer_reply.has_private:
-        await _deliver_group_peer_reply(peer_reply, room_id, "connor", connor_msg_id, stream_result, usage_meta)
-        if not stream_result.committed_text.strip():
-            await _q.put({"type": "connor_done", "message": None, "silent": True})
-            return digest_out
     full_text = stream_result.committed_text
     safety_notice = stream_result.notice
     has_error = stream_result.stop_reason is not None
