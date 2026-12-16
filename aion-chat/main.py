@@ -72,9 +72,7 @@ from routes import activity as activity_routes
 from routes import book as book_routes
 from routes import theater as theater_routes
 from routes import date_theater as date_theater_routes
-from routes import ghost_forest as ghost_forest_routes
 from routes import gift as gift_routes
-from routes import fund as fund_routes
 from routes import wallpaper as wallpaper_routes
 from routes import playground as playground_routes
 from routes import chatroom as chatroom_routes
@@ -116,7 +114,6 @@ from memory import auto_digest, close_embedding_client
 from memory_compression import migrate_legacy_daily_capsules
 from memory_compression_scheduler import auto_calendar_compression_loop
 from chatroom import _connor_1v1_auto_digest_loop, get_chatroom_names
-from fund import fund_scheduler
 from music_station import init_music_station
 from autonomy import idle_autonomy_mgr
 from visitor_lounge.board_patrol import board_patrol_mgr
@@ -125,8 +122,6 @@ from asset_manifest import get_client_asset_manifest
 from home_assistant_events import ha_event_listener
 from wechat_openclaw_runtime import openclaw_weixin_runtime
 from wechat_mode_dispatcher import wechat_mode_dispatcher
-from qq_social_process import supervise as supervise_qq_social
-from routes import qq_social as qq_social_routes
 from routes import mood_status as mood_status_routes
 from routes import desktop_presence as desktop_presence_routes
 from desktop_presence import desktop_presence_mgr
@@ -231,9 +226,6 @@ async def lifespan(app: FastAPI):
         pc_display_tracker.start()
     except Exception as e:
         print(f"[PCDisplay] ❌ 启动异常: {e}")
-    # 基金监控定时任务
-    fund_scheduler.set_event_loop(loop)
-    fund_scheduler.start()
     # 自动记忆总结定时任务
     digest_task = asyncio.create_task(_auto_digest_loop())
     cr_digest_task = asyncio.create_task(_connor_1v1_auto_digest_loop())
@@ -247,7 +239,6 @@ async def lifespan(app: FastAPI):
     ha_event_listener.start()
     wechat_mode_dispatcher.start()
     openclaw_weixin_runtime.start()
-    qq_social_task = asyncio.create_task(supervise_qq_social())
     agy_update_task = asyncio.create_task(agy_update_loop())
     security_access_service.start(manager.broadcast)
     try:
@@ -260,9 +251,7 @@ async def lifespan(app: FastAPI):
     finally:
         await stop_peer_dm()
         await shutdown_antigravity_acp()
-        qq_social_task.cancel()
         agy_update_task.cancel()
-        await asyncio.gather(qq_social_task, agy_update_task, return_exceptions=True)
         from sentinel_dispatch import stop as stop_sentinel_dispatch
         await stop_sentinel_dispatch()
         await kitchen_sentinel.stop()
@@ -289,7 +278,6 @@ async def lifespan(app: FastAPI):
                 cr_digest_task, digest_task, compression_task,
                 return_exceptions=True,
             )
-            fund_scheduler.stop()
             pc_display_tracker.stop()
             pc_tracker.stop()
             schedule_mgr.stop()
@@ -392,9 +380,7 @@ app.include_router(activity_routes.router)
 app.include_router(book_routes.router)
 app.include_router(theater_routes.router)
 app.include_router(date_theater_routes.router)
-app.include_router(ghost_forest_routes.router)
 app.include_router(gift_routes.router)
-app.include_router(fund_routes.router)
 app.include_router(wallpaper_routes.router)
 app.include_router(playground_routes.router)
 app.include_router(chatroom_routes.router)
@@ -435,7 +421,6 @@ from routes import web_cards as web_card_routes
 app.include_router(web_card_routes.router)
 app.include_router(english_corner_routes.router)
 app.include_router(wechat_routes.router)
-app.include_router(qq_social_routes.router)
 app.include_router(mood_status_routes.router)
 app.include_router(sync_routes.router)
 app.include_router(app_supervision_routes.router)
@@ -623,17 +608,9 @@ async def theater_page():
 async def date_theater_page():
     return FileResponse(BASE_DIR / "static" / "date_theater.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/ghost-forest")
-async def ghost_forest_page():
-    return FileResponse(BASE_DIR / "static" / "ghost-forest.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
 @app.get("/gift")
 async def gift_page():
     return FileResponse(BASE_DIR / "static" / "gift.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
-@app.get("/fund")
-async def fund_page():
-    return FileResponse(BASE_DIR / "static" / "fund.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/wallpaper")
 async def wallpaper_page():

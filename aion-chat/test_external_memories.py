@@ -40,7 +40,7 @@ class ExternalMemoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_stores_are_separate_idempotent_and_recent_context_tracks_edits(self):
         from external_memories import bring_home, recent_context, index_memory
-        source = dict(platform='qq', channel='friends', message_id='m1', occurred_at=time.time(),
+        source = dict(platform='external-platform', channel='friends', message_id='m1', occurred_at=time.time(),
                       participants=[{'id':'u1','name':'小雨'}], evidence='小雨：下次来我家看兔子吧。')
         first = await bring_home('aion', '和小雨约好下次去看兔子。', **source)
         self.assertEqual(await bring_home('aion', '同一事件重试不重复保存。', **source), first)
@@ -76,69 +76,14 @@ class ExternalMemoryTests(unittest.IsolatedAsyncioTestCase):
         from memory import fetch_source_details
         from chatroom import fetch_chatroom_source_details
         for actor, table, fetch in [('aion','memories',fetch_source_details), ('connor','chatroom_memories',fetch_chatroom_source_details)]:
-            mem_id = await bring_home(actor, '计划去看兔子。', platform='qq', channel='friends', message_id='m2',
+            mem_id = await bring_home(actor, '计划去看兔子。', platform='external-platform', channel='friends', message_id='m2',
                                       occurred_at=time.time(), participants=[], evidence='群友：下次来看兔子。')
             async with aiosqlite.connect(self.path) as db:
                 db.row_factory = aiosqlite.Row
                 row = dict(await (await db.execute(f'SELECT * FROM {table} WHERE id=?', (mem_id,))).fetchone())
             evidence = await fetch([row], ['兔子'])
             self.assertIn('群友：下次来看兔子。', evidence)
-            self.assertIn('qq', evidence.lower())
-
-    async def test_qq_saves_after_send_and_off_or_failed_send_never_writes(self):
-        from external_memories import ExternalReply, recent_context
-        from qq_social.service import Service
-        from qq_social.store import Store
-        store = Store(Path(self.tmp.name) / 'qq.db')
-        sent = []
-        class Transport:
-            user_id = 'bot'
-            fail = False
-            async def send(inner, group, text, message_id, **kwargs):
-                if inner.fail:
-                    raise OSError('send failed')
-                sent.append(text)
-                return {'id': 'out-' + message_id}
-        transport = Transport()
-        async def generate(*args):
-            return ExternalReply('好呀', '和朋友约好看兔子。', [{'id':'u1','name':'小雨'}], '小雨：去看兔子吧。')
-        service = Service(store, {'aion':transport}, generator=generate)
-        try:
-            for number, enabled, failed in [(1,False,False),(2,True,True),(3,True,False)]:
-                service.configure({'enabled':True,'bind_first_group':True,'bring_home':enabled})
-                service.policy.history.clear()
-                transport.fail = failed
-                await service.ingest('aion','GROUP_AT_MESSAGE_CREATE',dict(id=str(number),group_openid='g1',content='去看兔子吧',author={'id':'u1'},timestamp=time.time()))
-                await service.drain()
-                self.assertEqual(bool(await recent_context('aion')), number == 3)
-            self.assertEqual(sent, ['好呀','好呀'])
-            self.assertEqual(service.diagnostics['aion']['memory_status'], 'saved')
-        finally:
-            await service.close()
-
-    async def test_write_failure_keeps_reply_and_reports_failure(self):
-        from external_memories import ExternalReply
-        from qq_social.service import Service
-        from qq_social.store import Store
-        store = Store(Path(self.tmp.name) / 'qq.db')
-        sent = []
-        class Transport:
-            user_id = 'bot'
-            async def send(inner, group, text, message_id, **kwargs):
-                sent.append(text)
-                return {'id':'out'}
-        async def generate(*args):
-            return ExternalReply('好呀', '值得记住的事', [], '原消息')
-        service = Service(store, {'aion':Transport()}, generator=generate)
-        service.configure({'enabled':True,'bind_first_group':True,'bring_home':True})
-        try:
-            with patch('external_memories.bring_home',new=AsyncMock(side_effect=OSError('database unavailable'))):
-                await service.ingest('aion','GROUP_AT_MESSAGE_CREATE',dict(id='m',group_openid='g',content='你好',author={'id':'u'},timestamp=time.time()))
-                await service.drain()
-            self.assertEqual(sent,['好呀'])
-            self.assertEqual(service.diagnostics['aion']['memory_status'],'failed')
-        finally:
-            await service.close()
+            self.assertIn('external-platform', evidence.lower())
 
     async def test_unavailable_embedding_keeps_text_and_retry_indexes_same_memory(self):
         from external_memories import bring_home, index_memory, retry_pending_index, recent_context
