@@ -13,10 +13,10 @@ from typing import Any
 
 import aiosqlite
 
-from config import DB_PATH
+from config import DB_PATH, load_worldbook
 
 
-ACTOR_IDS = ("aion", "connor")
+ACTOR_IDS = ("aion",)
 MIN_INTERVAL_MINUTES = 5
 MAX_INTERVAL_MINUTES = 24 * 60
 CHAT_QUIET_MINUTES = 15
@@ -24,8 +24,6 @@ MAX_STATE_CHARS = 800
 ACTION_IDS = (
     "rest",
     "private_chat",
-    "role_chat",
-    "peer_dm",
     "billiards_play",
     "home_dynamics",
     "memory_browse",
@@ -719,10 +717,8 @@ async def process_persona_message_event(event: dict) -> tuple[dict, bool]:
 
 
 async def autonomy_status_payload() -> dict:
-    from chatroom import get_chatroom_names
-
-    _user_name, ai_name, connor_name = get_chatroom_names()
-    names = {"aion": ai_name, "connor": connor_name}
+    worldbook = load_worldbook()
+    names = {"aion": worldbook.get("ai_name") or "AI"}
     roles = []
     now = time.time()
     for actor in ACTOR_IDS:
