@@ -77,23 +77,20 @@ QUIET_ACTIONS = (
     "home_dynamics",
     "xhs_roam",
     "taobao_roam",
-    "peer_dm",
     "friend_visit",
     "board_check",
     "board_visit",
     "doodle_board",
     "seeky_interaction",
 )
-INTERACTIVE_ACTIONS = ("private_chat", "role_chat", "wish_pool")
+INTERACTIVE_ACTIONS = ("private_chat", "wish_pool")
 
 
 ACTION_DEFS = {
     "rest": "什么都不做，继续休息",
     "private_chat": "主动联系用户说点此刻想说的话",
     "seeky_interaction": "和宠物鲸鱼 Seeky 互动",
-    "role_chat": "在群聊里和另一位 AI 聊聊",
-    "peer_dm": "私下和另一位 AI 聊聊",
-    "billiards_play": "邀请另一位家庭成员打一局休闲台球（算法负责击球，可以边打边聊）",
+    "billiards_play": "邀请你一起打一局休闲台球（算法负责击球，可以边打边聊）",
     "home_dynamics": "查看近期家庭动态",
     "memory_browse": "按需翻看一段旧记忆",
     "album_browse": "翻看家庭相册（随机两张未看过的照片）",
@@ -209,16 +206,11 @@ def _current_idle_delay_minutes(cfg: dict[str, Any]) -> int:
 
 
 def _next_idle_actor() -> str:
-    last = str(SETTINGS.get("idle_autonomy_last_actor") or "").strip().lower()
-    if last == "aion":
-        return "connor"
-    if last == "connor":
-        return "aion"
-    return random.choice(["aion", "connor"])
+    return "aion"
 
 
 def _record_idle_actor(actor: str):
-    if actor not in ("aion", "connor"):
+    if actor != "aion":
         return
     SETTINGS["idle_autonomy_last_actor"] = actor
     save_settings(SETTINGS)
@@ -829,8 +821,7 @@ async def _build_action_descriptions(
         except Exception:
             pass
     if "billiards_play" in descriptions:
-        other_name = _actor_label("connor" if actor == "aion" else "aion")
-        descriptions["billiards_play"] = f"约{other_name}去台球室打一局休闲台球（算法击球，可边打边聊）"
+        descriptions["billiards_play"] = "邀请你去台球室打一局休闲台球（算法击球，可边打边聊）"
     if "xhs_roam" in descriptions:
         try:
             import xhs_lite
@@ -934,17 +925,17 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
     from chat_web_cards import PROMPT as WEB_CARD_PROMPT
     if "private_chat" in offered and is_capability_enabled("web_cards"):
         options += "\nprivate_chat 的 message " + WEB_CARD_PROMPT
-    if "private_chat" in offered or "role_chat" in offered:
+    if "private_chat" in offered:
         from capabilities import build_music_ability_text
         from desktop_presence import build_desktop_presence_wakeup_block
 
         user_name, _, _ = _names()
         desktop_block = build_desktop_presence_wakeup_block(user_name)
         if desktop_block:
-            options += "\nprivate_chat / role_chat 的 message 可附带：\n" + desktop_block
+            options += "\nprivate_chat 的 message 可附带：\n" + desktop_block
         music_text = build_music_ability_text()
         if music_text:
-            options += "\nprivate_chat / role_chat 的 message 也可用：" + music_text
+            options += "\nprivate_chat 的 message 也可用：" + music_text
     try:
         niche_index = await recent_niche_index(actor, limit=6)
     except Exception:
