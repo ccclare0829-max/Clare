@@ -73,34 +73,32 @@ def reading_chunks(text):
 
 
 def build_plan(data: dict, config: dict, narrator: str, cache_dir: Path):
-    names = {'aion': data.get('ai_name') or 'AI',
-             'connor': data.get('connor_name') or '另一位伴侣'}
-    voices = {who: (config.get(f'tts_{who}_voice') or '').strip() for who in names}
+    if narrator != 'aion':
+        raise ValueError('当前只有一个朗读角色')
+    name = data.get('ai_name') or 'AI'
+    voice = (config.get('tts_aion_voice') or '').strip()
     clips = []
     missing_voices = []
     segments = data['chapter'].get('segments_meta') or []
     summaries_by_end = {}
-    for who, field in [('aion', 'summaries'), ('connor', 'connor_summaries')]:
-        for summary in data.get(field) or []:
-            index = summary.get('segment_index')
-            if isinstance(index, int) and 0 <= index < len(segments):
-                end = segments[index].get('end_p')
-                summaries_by_end.setdefault(end, []).append((who, 'summary', summary.get('summary') or ''))
+    for summary in data.get('summaries') or []:
+        index = summary.get('segment_index')
+        if isinstance(index, int) and 0 <= index < len(segments):
+            end_p = segments[index].get('end_p')
+            summaries_by_end.setdefault(end_p, []).append(('aion', 'summary', summary.get('summary') or ''))
     for paragraph, body in enumerate(data['chapter']['paragraphs']):
-        parts = [(narrator, 'body', body)]
-        for who, field in [('aion', 'annotations'), ('connor', 'connor_annotations')]:
-            annotations = data.get(field) or {}
-            annotation = annotations.get(paragraph, annotations.get(str(paragraph), {}))
-            parts.append((who, 'annotation', annotation.get('text', '')))
+        parts = [('aion', 'body', body)]
+        annotations = data.get('annotations') or {}
+        annotation = annotations.get(paragraph, annotations.get(str(paragraph), {}))
+        parts.append(('aion', 'annotation', annotation.get('text', '')))
         parts.extend(summaries_by_end.get(paragraph, []))
         for speaker, kind, text in parts:
             for chunk in reading_chunks(text):
-                voice = voices[speaker]
-                if not voice and names[speaker] not in missing_voices:
-                    missing_voices.append(names[speaker])
+                if not voice and name not in missing_voices:
+                    missing_voices.append(name)
                 key = _digest(['reading-v1', voice, chunk])
                 clips.append(dict(key=key, text=chunk, voice=voice, speaker=speaker,
-                                  name=names[speaker], kind=kind, paragraph=paragraph,
+                                  name=name, kind=kind, paragraph=paragraph,
                                   chars=len(chunk), ready=audio_ready(cache_dir / f'{key}.mp3')))
     missing = {clip['key']: clip for clip in clips if not clip['ready']}
     return dict(
@@ -111,13 +109,12 @@ def build_plan(data: dict, config: dict, narrator: str, cache_dir: Path):
         summary_chars=sum(c['chars'] for c in clips if c['kind'] == 'summary'),
         missing_chars=sum(c['chars'] for c in missing.values()),
         missing_count=len(missing), missing_voices=missing_voices,
-        narrators=[dict(id=who, name=names[who], configured=bool(voices[who])) for who in names],
+        narrators=[dict(id='aion', name=name, configured=bool(voice))],
     )
-
 
 async def synthesize_plan(plan: dict, cache_dir: Path, progress=None):
     if plan['missing_voices']:
-        raise ValueError('请先在群聊配置音色：' + '、'.join(plan['missing_voices']))
+        raise ValueError('请先在阅读语音设置中配置音色：' + '、'.join(plan['missing_voices']))
     cache_dir.mkdir(parents=True, exist_ok=True)
     for index, clip in enumerate(plan['clips']):
         path = cache_dir / f"{clip['key']}.mp3"
