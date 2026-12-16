@@ -728,10 +728,6 @@ body[data-theme="light"] .image-preset-badge {
             <label class="form-label" id="minimaxAionVoiceLabel" for="minimaxAionVoiceInput">AI 的克隆音色 ID</label>
             <input class="form-input mono-input" type="text" id="minimaxAionVoiceInput" placeholder="粘贴第一个 voice_id" autocomplete="off">
           </div>
-          <div class="field">
-            <label class="form-label" id="minimaxConnorVoiceLabel" for="minimaxConnorVoiceInput">第二 AI 的克隆音色 ID</label>
-            <input class="form-input mono-input" type="text" id="minimaxConnorVoiceInput" placeholder="粘贴第二个 voice_id" autocomplete="off">
-          </div>
         </div>
       </div>
     </details>
@@ -748,7 +744,6 @@ body[data-theme="light"] .image-preset-badge {
         <div class="field full"><label class="form-label" for="elevenKey">ElevenLabs API Key</label><input class="form-input mono-input" type="password" id="elevenKey" autocomplete="off"></div>
         <div class="field"><label class="form-label" for="elevenModel">语音模型</label><select class="form-input" id="elevenModel"><option value="eleven_v4">Eleven v4</option><option value="eleven_v3">Eleven v3</option></select></div>
         <div class="field"><label class="form-label" id="elevenAionLabel" for="elevenAion">AI 的主动语音音色</label><input class="form-input" id="elevenAion" list="elevenVoiceOptions" placeholder="选择或粘贴 voice_id"></div>
-        <div class="field"><label class="form-label" id="elevenConnorLabel" for="elevenConnor">第二 AI 的主动语音音色</label><input class="form-input" id="elevenConnor" list="elevenVoiceOptions" placeholder="选择或粘贴 voice_id"></div>
         <datalist id="elevenVoiceOptions"></datalist>
         <div class="field full"><button class="action-btn primary" type="button" onclick="loadElevenVoices()">保存 ElevenLabs 配置并加载音色</button><p id="elevenStatus" class="hint" role="status">保存后，在聊天的音色列表中选择 ElevenLabs 即可全量朗读。主动语音不要求开启全量朗读，表演指导和台词合计最多 500 字符。</p></div>
       </div>
@@ -1685,14 +1680,10 @@ function updateAsrProviderUi(usePreset) {
   $("elevenKey").value = s.elevenlabs_tts_key || "";
   $("elevenModel").value = s.elevenlabs_tts_model || "eleven_v4";
   $("elevenAion").value = s.elevenlabs_aion_voice_id || "";
-  $("elevenConnor").value = s.elevenlabs_connor_voice_id || "";
   $("elevenAionLabel").textContent = (s.minimax_aion_name || "AI") + " 的主动语音音色";
-  $("elevenConnorLabel").textContent = (s.minimax_connor_name || "第二 AI") + " 的主动语音音色";
   $("minimaxTtsModelInput").value = s.minimax_tts_model || "speech-2.8-hd";
   $("minimaxAionVoiceInput").value = s.minimax_aion_voice_id || "";
-  $("minimaxConnorVoiceInput").value = s.minimax_connor_voice_id || "";
   $("minimaxAionVoiceLabel").textContent = (s.minimax_aion_name || "AI") + " 的克隆音色 ID";
-  $("minimaxConnorVoiceLabel").textContent = (s.minimax_connor_name || "第二 AI") + " 的克隆音色 ID";
   $("tavilyApiKeyInput").value = s.tavily_api_key || "";
   $("neteaseMusicUInput").value = s.netease_music_u || "";
   $("luckinMcpEnabledInput").checked = !!s.luckin_mcp_enabled;
@@ -1710,7 +1701,7 @@ function updateAsrProviderUi(usePreset) {
 
 function elevenSettings() {
   return {elevenlabs_tts_key: $("elevenKey").value.trim(), elevenlabs_tts_model: $("elevenModel").value,
-    elevenlabs_aion_voice_id: $("elevenAion").value.trim(), elevenlabs_connor_voice_id: $("elevenConnor").value.trim()};
+    elevenlabs_aion_voice_id: $("elevenAion").value.trim()};
 }
 async function loadElevenVoices() {
   $("elevenStatus").textContent = "正在保存并加载音色…";
@@ -1723,7 +1714,7 @@ async function loadElevenVoices() {
       option.value = voice.uri.replace(/^elevenlabs:/, ''); option.label = voice.customName;
       $("elevenVoiceOptions").append(option);
     }
-    $("elevenStatus").textContent = `已加载 ${(data.voices || []).length} 个音色。选好两位角色的音色后，请保存设置。加载列表不会生成音频。`;
+    $("elevenStatus").textContent = `已加载 ${(data.voices || []).length} 个音色。选好音色后，请保存设置。加载列表不会生成音频。`;
   } catch (err) { $("elevenStatus").textContent = err.message || "音色加载失败"; }
 }
 
@@ -1792,7 +1783,6 @@ async function saveSettings() {
     ...elevenSettings(),
     minimax_tts_model: $("minimaxTtsModelInput").value,
     minimax_aion_voice_id: $("minimaxAionVoiceInput").value.trim(),
-    minimax_connor_voice_id: $("minimaxConnorVoiceInput").value.trim(),
     tavily_api_key: $("tavilyApiKeyInput").value.trim(),
     netease_music_u: $("neteaseMusicUInput").value.trim(),
     luckin_mcp_enabled: $("luckinMcpEnabledInput").checked,
