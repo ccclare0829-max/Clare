@@ -26,18 +26,13 @@ from peer_dm import PEER_DM_HINT
 from peer_dm_wake import WakePeerReply
 
 
-SENTINEL_WAKE_TARGETS = {"main_ai", "second_ai", "both"}
+SENTINEL_WAKE_TARGETS = {"main_ai"}
 SENTINEL_LEGACY_WAKE_TARGETS = {
     "aion": "main_ai",
-    "connor": "second_ai",
+    "connor": "main_ai",
+    "second_ai": "main_ai",
+    "both": "main_ai",
 }
-
-
-def _load_connor_model_resolver():
-    """Load the route-owned Connor model resolver without a startup import cycle."""
-    from routes.chatroom import _resolve_connor_model
-
-    return _resolve_connor_model
 
 
 def build_monitor_layout_guidance(include_pc_screen: bool) -> str:
@@ -58,9 +53,8 @@ def build_monitor_layout_guidance(include_pc_screen: bool) -> str:
 
 
 def normalize_sentinel_wake_target(value: object) -> str:
-    target = str(value or "").strip().lower()
-    target = SENTINEL_LEGACY_WAKE_TARGETS.get(target, target)
-    return target if target in SENTINEL_WAKE_TARGETS else "main_ai"
+    # Old saved values are migrated to the sole companion.
+    return "main_ai"
 
 
 def resolve_sentinel_wake_targets(
@@ -68,15 +62,7 @@ def resolve_sentinel_wake_targets(
     wake_mode: str,
     sentinel_target: object,
 ) -> list[str]:
-    if not call_core:
-        return []
-    mode = normalize_camera_wake_mode(wake_mode)
-    if mode != "smart":
-        return [mode]
-    target = normalize_sentinel_wake_target(sentinel_target)
-    if target == "both":
-        return ["aion", "connor"]
-    return ["aion"] if target == "main_ai" else ["connor"]
+    return ["aion"] if call_core else []
 
 
 def parse_sentinel_dispatch(parsed: dict, wake_mode: str) -> dict:
@@ -97,25 +83,14 @@ def parse_sentinel_dispatch(parsed: dict, wake_mode: str) -> dict:
     }
 
 
-def build_sentinel_dispatch_policy(
-    *,
-    user_name: str,
-    ai_name: str,
-    connor_name: str,
-) -> str:
-    return f"""派单规则（仅在 call_core=true 时使用）：
-- wake_target 只能是 main_ai、second_ai、both。main_ai 代表{ai_name}，second_ai 代表{connor_name}，both 代表两位都唤醒。
-- 明确点名优先：{user_name}明确呼唤其中一位时，优先派给被点名者。
-- 强烈情绪、想发疯吐槽、受委屈需要立刻站队、玩闹撩骚，优先派给{ai_name}（main_ai）。
-- 饮食出行、运动工作、直播前后、睡眠作息、身体不适，偷懒摸鱼，不去休息，不吃饭需要提醒时，优先派给{connor_name}（second_ai）。
-- 撒娇、亲密互动、低落但嘴硬等不固定归属；结合点名、最近由谁处理同一事情、近期互动和谁更久没有被唤醒来选择。
-- 当明显危险、健康异常、情绪崩溃、涉及三个人共同的家庭关系、或长时间没有交流，选择 both。
-- 普通的不确定或低置信度不能成为选择 both 的理由；仍要先判断更匹配的一位。
-- 最近处理同一事件的人优先保持上下文；同类事件连续发生时避免机械地总派同一位，但上下文连续性高于轮换。
-- wake_reason 用一句话说明派单依据；wake_confidence 只能是 high、medium、low。"""
+def build_sentinel_dispatch_policy(*, user_name: str, ai_name: str) -> str:
+    return f"""唤醒规则（仅在 call_core=true 时使用）：
+- 只有一个可唤醒对象：main_ai，即{ai_name}。
+- 当{user_name}明显需要陪伴、提醒、回应，或监控事件值得主动告知时，可以唤醒。
+- 普通的不确定或低置信度情况不要唤醒。
+- wake_target 固定填写 main_ai；wake_reason 用一句话说明依据；wake_confidence 只能是 high、medium、low。"""
 
 
-# ── 监控日志文件读写 ──────────────────────────────
 def _today_log_path() -> Path:
     return MONITOR_LOGS_DIR / f"{time.strftime('%Y-%m-%d')}.jsonl"
 
@@ -1306,12 +1281,7 @@ class CameraMonitor:
         wb = load_worldbook()
         user_name = wb.get("user_name", "你")
         ai_name = wb.get("ai_name", "AI")
-        connor_name = "AI"
-        try:
-            from chatroom import load_chatroom_config
-            connor_name = load_chatroom_config().get("connor_name") or "AI"
-        except Exception:
-            pass
+        connor_name = "AI"  # 仅用于解释旧版聊天记录中的历史角色标签
         now_str = time.strftime("%Y年%m月%d日  %H时:%M分:%S秒")
 
         conv_id = None
@@ -1377,11 +1347,7 @@ class CameraMonitor:
             if heart_rate_summary_text
             else f"\n{user_name}最近心率摘要（穿戴设备数据，仅作辅助）：\n（暂无可用心率数据）\n"
         )
-        dispatch_policy = build_sentinel_dispatch_policy(
-            user_name=user_name,
-            ai_name=ai_name,
-            connor_name=connor_name,
-        )
+        dispatch_policy = build_sentinel_dispatch_policy(user_name=user_name, ai_name=ai_name)
         layout_guidance = build_monitor_layout_guidance(
             bool(self.cfg.get("include_pc_screen", False))
         )
@@ -1548,365 +1514,35 @@ class CameraMonitor:
             )
 
     async def _resolve_actor_target(self, actor: str) -> dict | None:
-        actor = "connor" if actor == "connor" else "aion"
+        if actor != "aion":
+            return None
         async with get_db() as db:
             db.row_factory = aiosqlite.Row
-            if actor == "aion":
-                active = manager.get_aion_last_active()
-                if active and active.startswith("chatroom:"):
-                    room_id = active.split(":", 1)[1]
-                    cur = await db.execute(
-                        "SELECT id, type FROM chatroom_rooms WHERE id=? AND type='group'",
-                        (room_id,),
-                    )
-                    room = await cur.fetchone()
-                    if room:
-                        return {
-                            "type": "chatroom",
-                            "room_id": room["id"],
-                            "room_type": room["type"],
-                        }
-                conv = await last_user_private_conversation(db)
-                return (
-                    {"type": "private", "conv_id": conv["id"]}
-                    if conv else None
-                )
+            conv = await last_user_private_conversation(db)
+            return {"type": "private", "conv_id": conv["id"]} if conv else None
 
-            active_room_id = manager.get_connor_last_active()
-            if active_room_id:
-                cur = await db.execute(
-                    "SELECT id, type FROM chatroom_rooms "
-                    "WHERE id=? AND type IN ('group','connor_1v1')",
-                    (active_room_id,),
-                )
-                room = await cur.fetchone()
-                if room:
-                    return {
-                        "type": "chatroom",
-                        "room_id": room["id"],
-                        "room_type": room["type"],
-                    }
-            cur = await db.execute(
-                "SELECT id, type FROM chatroom_rooms "
-                "WHERE type='connor_1v1' ORDER BY updated_at DESC LIMIT 1"
-            )
-            room = await cur.fetchone()
-            return (
-                {
-                    "type": "chatroom",
-                    "room_id": room["id"],
-                    "room_type": room["type"],
-                }
-                if room else None
-            )
-
-    async def _call_core_for_actor(
-        self,
-        actor: str,
-        target: dict,
-        *args,
-        **kwargs,
-    ):
-        if actor == "connor":
-            return await self._call_connor_core(target, *args, **kwargs)
+    async def _call_core_for_actor(self, actor: str, target: dict, *args, **kwargs):
+        if actor != "aion":
+            raise RuntimeError("当前只有一个可唤醒角色")
         return await self._call_core(*args, target_override=target, **kwargs)
 
     async def _wake_core_targets(self, actors: list[str], *args, **kwargs) -> dict:
-        ordered_actors = [a for a in ("aion", "connor") if a in actors]
-        targets = {
-            actor: await self._resolve_actor_target(actor)
-            for actor in ordered_actors
-        }
-        results: dict[str, dict] = {}
-
-        async def wake_one(actor: str):
-            target = targets.get(actor)
-            if not target:
-                results[actor] = {"ok": False, "error": "没有可用的回复窗口"}
-                return
+        if "aion" not in actors:
+            return {}
+        target = await self._resolve_actor_target("aion")
+        if not target:
+            return {"aion": {"ok": False, "error": "没有可用的私聊窗口"}}
+        try:
+            await self._call_core_for_actor("aion", target, *args, **kwargs)
             try:
-                await self._call_core_for_actor(actor, target, *args, **kwargs)
-                results[actor] = {"ok": True, "target": target}
-                try:
-                    from user_mood_status import mark_mood_status_responded
-                    await mark_mood_status_responded()
-                except Exception:
-                    pass
-            except Exception as exc:
-                print(f"[Monitor] 唤醒 {actor} 失败: {exc}")
-                results[actor] = {
-                    "ok": False,
-                    "target": target,
-                    "error": str(exc),
-                }
-
-        same_group = (
-            len(ordered_actors) == 2
-            and targets.get("aion")
-            and targets.get("connor")
-            and targets["aion"].get("type") == "chatroom"
-            and targets["connor"].get("type") == "chatroom"
-            and targets["aion"].get("room_type") == "group"
-            and targets["connor"].get("room_type") == "group"
-            and targets["aion"].get("room_id") == targets["connor"].get("room_id")
-        )
-        if same_group:
-            for actor in ordered_actors:
-                await wake_one(actor)
-        else:
-            await asyncio.gather(*(wake_one(actor) for actor in ordered_actors))
-        return results
-
-    async def _call_connor_core(
-        self,
-        target: dict,
-        trigger_log: str,
-        last_user_ts: float,
-        summary: str = "",
-        core_reason: str = "",
-        cached_logs: list = None,
-        screenshot_filename: str = "",
-        camera_jpeg: bytes | None = None,
-        *,
-        wake_id: str = "",
-    ):
-        if target.get("type") != "chatroom" or not target.get("room_id"):
-            raise RuntimeError("第二 AI 没有可用的聊天室窗口")
-
-        from app_supervision_ai import inject_app_supervision_context
-        from chatroom import (
-            build_connor_1v1_context,
-            build_connor_group_context,
-            get_chatroom_names,
-            load_chatroom_config,
-            stream_connor_cli,
-        )
-        from schedule import (
-            _broadcast_trigger_debug,
-            _consume_background_realtime_stream,
-            _new_background_meta,
-            _process_background_reply_commands,
-            _tts_voice_for_target,
-            broadcast_background_music,
-            extract_background_music,
-            schedule_mgr,
-        )
-
-        user_name, _, connor_name = get_chatroom_names()
-        room_id = target["room_id"]
-        room_type = target.get("room_type") or "group"
-        if last_user_ts > 0:
-            elapsed = time.time() - last_user_ts
-            hours = int(elapsed // 3600)
-            minutes = int((elapsed % 3600) // 60)
-            time_ago = f"{hours}小时{minutes}分钟" if hours > 0 else f"{minutes}分钟"
-        else:
-            time_ago = "很长时间"
-
-        all_logs = (
-            cached_logs[-24:]
-            if cached_logs is not None
-            else read_logs_since(
-                last_user_ts if last_user_ts > 0 else time.time() - 3600 * 6
-            )[-24:]
-        )
-        recent_detail = "\n".join(
-            f"[{entry.get('time', '')}] {entry.get('monitoringlog', '')}"
-            for entry in all_logs[-5:]
-        ) or trigger_log
-
-        core_parts = [f"【{user_name}】已经{time_ago}没有和你说话了。"]
-        if core_reason:
-            core_parts.append(f"哨兵唤醒你的原因：{core_reason}")
-        if summary:
-            core_parts.append(f"这段时间{user_name}的整体状况：{summary}")
-        core_parts.append(
-            f"最新一条监控日志原文（哨兵看到的画面完整描述）：{trigger_log}"
-        )
-        core_parts.append(f"最近的监控记录：\n{recent_detail}")
-        from activity import get_monitor_activity_for_prompt
-        device_activity = get_monitor_activity_for_prompt()
-        if device_activity:
-            core_parts.append(device_activity)
-        contact_scene = (
-            "群聊里"
-            if room_type == "group"
-            else f"{connor_name} 与 {user_name} 的私聊里"
-        )
-        core_parts.append(
-            f"想联系{user_name}时，你的回复会发到{contact_scene}。"
-            "只用你自己的口吻回复，不要续写、复述或模仿历史里的角色标签，"
-            "也不要替其他角色发言。"
-        )
-        core_parts.append(PEER_DM_HINT)
-        try:
-            from location import format_location_for_prompt
-            loc_info = format_location_for_prompt()
-            if loc_info:
-                core_parts.append(f"\n{loc_info}")
-        except Exception:
-            pass
-        try:
-            from health_context import build_heart_rate_prompt_block
-            core_parts.append(await build_heart_rate_prompt_block(user_name))
-        except Exception:
-            pass
-        try:
-            from user_mood_status import build_mood_status_prompt_block
-            mood_block = await build_mood_status_prompt_block()
-            if mood_block:
-                core_parts.append(mood_block)
-        except Exception:
-            pass
-        core_prompt = "\n".join(core_parts)
-
-        if room_type == "connor_1v1":
-            messages, digest_result = await build_connor_1v1_context(
-                room_id,
-                [],
-                query_text=core_prompt,
-                include_image_attachments=False,
-            )
-        else:
-            messages, digest_result = await build_connor_group_context(
-                room_id,
-                [],
-                query_text=core_prompt,
-                include_image_attachments=False,
-            )
-
-        fresh_fname = ""
-        if screenshot_filename:
-            src_path = SCREENSHOTS_DIR / screenshot_filename
-            if src_path.exists():
-                fresh_fname = screenshot_filename
-        trigger_message = {"role": "user", "content": core_prompt}
-        if fresh_fname:
-            trigger_message["attachments"] = [f"/screenshots/{fresh_fname}"]
-            trigger_message["content"] += (
-                "\n\n（附带了最新的监控截图，请结合画面内容回应。）"
-            )
-        messages.append(trigger_message)
-        from autonomy_state import inject_autonomy_ability
-        await inject_autonomy_ability(messages, "connor")
-        inject_app_supervision_context(messages)
-        from desktop_presence import inject_desktop_presence_ability
-        inject_desktop_presence_ability(messages, user_name)
-
-        from chatroom import pick_random_model_from_pool
-
-        _resolve_connor_model = _load_connor_model_resolver()
-        cfg = load_chatroom_config()
-        picked = pick_random_model_from_pool("connor", cfg, available_models=MODELS, require_vision=bool(fresh_fname))
-        model_key = _resolve_connor_model(picked or cfg.get("connor_model"))
-        core_msg_id = f"cm_{int(time.time() * 1000)}_cr"
-        usage_meta = _new_background_meta()
-        core_tts = None
-        tts_voice = _tts_voice_for_target(True, "connor")
-        if tts_voice:
-            core_tts = TTSStreamer(
-                core_msg_id,
-                tts_voice,
-                manager,
-                low_latency_first_chunk=resolve_model_transport_mode(model_key) == "safe_live",
-            )
-
-        if model_key == "Codex":
-            async def content_stream():
-                async for chunk in stream_connor_cli(
-                    messages=messages,
-                    meta=usage_meta,
-                ):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        continue
-                    yield chunk
-        else:
-            temperature = SETTINGS.get("temperature")
-
-            async def content_stream():
-                async for chunk in stream_ai(
-                    messages,
-                    model_key,
-                    meta=usage_meta,
-                    temperature=temperature,
-                ):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        continue
-                    yield chunk
-
-        peer_reply = WakePeerReply()
-        transport_outcome = await _consume_background_realtime_stream(
-            lambda: peer_reply.public_stream(content_stream()),
-            model_key=model_key,
-            tts_streamer=core_tts,
-        )
-        if transport_outcome.manual_retry_required:
-            return
-        stream_result = transport_outcome.result
-        await peer_reply.dispatch("connor", f"patrol:{wake_id or screenshot_filename}:connor", stream_result, usage_meta)
-        full_text = _strip_leading_cli_role_header(stream_result.committed_text)
-        safety_notice = stream_result.notice
-        if not full_text.strip() and not safety_notice:
-            return
-        full_text, music_cards, music_atts = await extract_background_music(full_text)
-        full_text = await _process_background_reply_commands(
-            full_text,
-            target=target,
-            conv_id=None,
-            sender="connor",
-            ai_msg_id=core_msg_id,
-        )
-        if safety_notice:
-            full_text = f"{full_text}\n\n[{safety_notice}]".strip()
-        if not full_text.strip() and not music_atts:
-            return ""
-        att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
-        reasoning_content = (usage_meta.get("reasoning_content") or "").strip()
-        snapshot_attachment = save_monitor_camera_snapshot(camera_jpeg, "sentinel")
-        system_atts = [snapshot_attachment] if snapshot_attachment else []
-        await schedule_mgr._save_to_chatroom(
-            room_id,
-            "connor",
-            f"{connor_name}偷偷查看了监控",
-            full_text,
-            core_msg_id,
-            att_json,
-            music_atts,
-            reasoning_content,
-            system_atts=system_atts,
-            model_key=model_key,
-        )
-        await broadcast_background_music(
-            music_cards, ai_msg_id=core_msg_id, sender="connor", is_chatroom=True
-        )
-        await _broadcast_trigger_debug(
-            msg_id=core_msg_id,
-            model_key=model_key,
-            usage_meta=usage_meta,
-            prompt_messages=messages,
-            recalled_memories=[],
-            has_error=stream_result.stop_reason is not None,
-            error_text=(
-                stream_result.diagnostic_error or stream_result.stop_reason
-            ),
-        )
-        if core_tts:
-            try:
-                await core_tts.flush()
+                from user_mood_status import mark_mood_status_responded
+                await mark_mood_status_responded()
             except Exception:
                 pass
-        now = time.time()
-        core_log = {
-            "timestamp": now,
-            "time": time.strftime("%H:%M:%S", time.localtime(now)),
-            "date": time.strftime("%Y-%m-%d", time.localtime(now)),
-            "monitoringlog": f"🧠 {connor_name}已唤醒并回复：{full_text[:80]}...",
-            "call_core": False,
-            "screenshot": "",
-        }
-        append_monitor_log(core_log)
-        await manager.broadcast({"type": "monitor_log", "data": core_log})
-        return full_text
+            return {"aion": {"ok": True, "target": target}}
+        except Exception as exc:
+            print(f"[Monitor] 唤醒 aion 失败: {exc}")
+            return {"aion": {"ok": False, "target": target, "error": str(exc)}}
 
     async def _call_core(
         self,
