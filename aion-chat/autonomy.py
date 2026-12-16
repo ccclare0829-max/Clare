@@ -210,11 +210,16 @@ def _current_idle_delay_minutes(cfg: dict[str, Any]) -> int:
 
 
 def _next_idle_actor() -> str:
-    return "aion"
+    last = str(SETTINGS.get("idle_autonomy_last_actor") or "").strip().lower()
+    if last == "aion":
+        return "connor"
+    if last == "connor":
+        return "aion"
+    return random.choice(["aion", "connor"])
 
 
 def _record_idle_actor(actor: str):
-    if actor != "aion":
+    if actor not in ("aion", "connor"):
         return
     SETTINGS["idle_autonomy_last_actor"] = actor
     save_settings(SETTINGS)
@@ -2961,7 +2966,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
 class IdleAutonomyManager:
     def __init__(self):
         self._task: asyncio.Task | None = None
-        self._locks = {actor: asyncio.Lock() for actor in ACTIVE_ACTOR_IDS}
+        self._locks = {actor: asyncio.Lock() for actor in ACTOR_IDS}
 
     def start(self):
         if not self._task or self._task.done():
@@ -2982,7 +2987,7 @@ class IdleAutonomyManager:
                 print(f"[idle_autonomy] error: {exc}")
 
     async def run_actor_once(self, actor: str, *, manual: bool = False) -> dict:
-        if actor not in ACTIVE_ACTOR_IDS:
+        if actor not in ACTOR_IDS:
             return {"ok": False, "error": "unknown actor"}
         lock = self._locks[actor]
         if lock.locked():
