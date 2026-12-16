@@ -41,8 +41,6 @@ const ReadingCompanion = (() => {
 <!-- 选中文字浮动工具栏 -->
 <div class="sel-toolbar" id="selToolbar">
   <button id="selAskAionBtn" onclick="ReadingCompanion.askAIAboutSelection('aion')">💬 问AI</button>
-  <button id="selAskConnorBtn" class="connor-btn" onclick="ReadingCompanion.askAIAboutSelection('connor')">💬 问第二位AI</button>
-  <button id="selAskGroupBtn" class="group-btn" onclick="ReadingCompanion.askAIAboutSelection('group')">💬 群里聊</button>
 </div>
 
 <!-- 提问弹窗 -->
@@ -363,8 +361,7 @@ async function startAnnotateAll(segments, reread = false) {
           updateSegBlockStatus(msg.segment_index, 'annotating');
         }
         else if (msg.type === 'companion_done') {
-          if (msg.who === 'connor') mergeConnorAnnotations(msg.annotations, msg.summary, msg.segment_index);
-          else mergeAnnotations(msg.annotations, msg.summary, msg.segment_index);
+          mergeAnnotations(msg.annotations, msg.summary, msg.segment_index);
           renderChapter(chapterData);
         }
         else if (msg.type === 'segment_done') {
@@ -382,9 +379,6 @@ async function startAnnotateAll(segments, reread = false) {
         else if (msg.type === 'segment_error') {
           showToast(`第 ${msg.segment_index + 1} 段${msg.who ? '(' + msg.who + ')' : ''}批注失败: ${msg.message}`);
           updateSegBlockStatus(msg.segment_index, 'partial');
-        }
-        else if (msg.type === 'start' && msg.connor_available === false) {
-          showToast(`${connorName} 未接入，仅 ${aiName} 批注`);
         }
         else if (msg.type === 'done') {
           finished = true;
@@ -432,23 +426,6 @@ function mergeAnnotations(newAnnos, summary, segIdx) {
   }
 }
 
-function mergeConnorAnnotations(newAnnos, summary, segIdx) {
-  if (!chapterData) return;
-  if (!chapterData.connor_annotations) chapterData.connor_annotations = {};
-  if (!chapterData.connor_summaries) chapterData.connor_summaries = [];
-  for (const a of (newAnnos || [])) {
-    chapterData.connor_annotations[a.p] = a;
-  }
-  if (summary) {
-    const existing = chapterData.connor_summaries.findIndex(s => s.segment_index === segIdx);
-    if (existing >= 0) {
-      chapterData.connor_summaries[existing].summary = summary;
-    } else {
-      chapterData.connor_summaries.push({ segment_index: segIdx, summary });
-    }
-  }
-}
-
 function updateSegBlockStatus(segIdx, status) {
   const segments = chapterData?.chapter.segments_meta || [];
   if (segments[segIdx]) segments[segIdx].status = status;
@@ -492,7 +469,6 @@ function onSelectionChange() {
   toolbar.style.top = Math.max(8, rect.top - toolbar.offsetHeight - 8) + 'px';
 
   $('selAskAionBtn').textContent = `💬 问${aiName}`;
-  $('selAskConnorBtn').textContent = `💬 问${connorName}`;
   selectedText = text;
 
   // 捕获选区位置信息，用于后续持久化高亮
