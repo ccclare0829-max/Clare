@@ -556,7 +556,7 @@ DEFAULT_CAM_CFG = {
     "wake_mode": "aion",
 }
 
-CAM_WAKE_MODES = {"aion", "connor", "smart"}
+CAM_WAKE_MODES = {"aion"}
 
 
 def normalize_camera_wake_mode(value: object) -> str:
