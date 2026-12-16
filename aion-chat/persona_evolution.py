@@ -17,8 +17,7 @@ from database import get_db
 BEIJING_TZ = ZoneInfo("Asia/Shanghai")
 EVOLUTION_RUN_RETENTION_SECONDS = 72 * 60 * 60
 ACTOR_MAIN_AI = "main_ai"
-ACTOR_CONNOR = "connor"
-EVOLUTION_ACTORS = {ACTOR_MAIN_AI, ACTOR_CONNOR}
+EVOLUTION_ACTORS = {ACTOR_MAIN_AI}
 
 _AI_SECTION_LABELS = [
     ("identity_core", "核心身份"),
@@ -33,7 +32,6 @@ _AI_SECTION_LABELS = [
 ]
 _AI_SECTION_KEYS = [key for key, _ in _AI_SECTION_LABELS]
 _AI_SECTION_LABEL_MAP = dict(_AI_SECTION_LABELS)
-_CONNOR_SECTION_LABEL_MAP = {**_AI_SECTION_LABEL_MAP, "evolution_notes": "用户信息"}
 
 
 def _require_actor(actor: str) -> str:
@@ -44,7 +42,8 @@ def _require_actor(actor: str) -> str:
 
 
 def _section_label_map_for_actor(actor: str) -> dict[str, str]:
-    return _CONNOR_SECTION_LABEL_MAP if _require_actor(actor) == ACTOR_CONNOR else _AI_SECTION_LABEL_MAP
+    _require_actor(actor)
+    return _AI_SECTION_LABEL_MAP
 
 
 def _section_labels_for_actor(actor: str) -> list[tuple[str, str]]:
@@ -52,43 +51,14 @@ def _section_labels_for_actor(actor: str) -> list[tuple[str, str]]:
     return [(key, labels.get(key, label)) for key, label in _AI_SECTION_LABELS]
 
 
-def _chatroom_config() -> dict:
-    from chatroom import load_chatroom_config
-
-    return load_chatroom_config()
-
-
-def _save_chatroom_config(cfg: dict) -> None:
-    from chatroom import save_chatroom_config
-
-    save_chatroom_config(cfg)
-
-
-def _chatroom_names() -> tuple[str, str, str]:
-    try:
-        from chatroom import get_chatroom_names
-
-        return get_chatroom_names()
-    except Exception:
-        wb = load_worldbook()
-        cfg = _chatroom_config()
-        return (
-            wb.get("user_name") or "user",
-            wb.get("ai_name") or "AI",
-            cfg.get("connor_name") or "AI",
-        )
-
-
 def _actor_display_names(actor: str) -> dict:
-    user_name, ai_name, connor_name = _chatroom_names()
-    target_name = connor_name if actor == ACTOR_CONNOR else ai_name
-    other_name = ai_name if actor == ACTOR_CONNOR else connor_name
+    _require_actor(actor)
+    wb = load_worldbook()
+    ai_name = wb.get("ai_name") or "AI"
     return {
-        "user_name": user_name,
-        "target_name": target_name,
+        "user_name": wb.get("user_name") or "用户",
+        "target_name": ai_name,
         "main_ai_name": ai_name,
-        "connor_name": connor_name,
-        "other_ai_name": other_name,
     }
 
 
@@ -228,7 +198,7 @@ def _context_key(source: str, msg_id: str) -> str:
 def _context_item(row: aiosqlite.Row, source: str, relation: str, user_name: str) -> dict:
     room_title = row["title"] if "title" in row.keys() and row["title"] else ""
     if not room_title:
-        room_title = "私聊" if source == "main_private" else "群聊"
+        room_title = "私聊"
     return {
         "id": _context_key(source, row["id"]),
         "source": source,
@@ -252,42 +222,19 @@ async def _timeline_user_neighbor(
     op = "<" if before else ">"
     order = "DESC" if before else "ASC"
     actor = _require_actor(actor)
-    if actor == ACTOR_CONNOR:
-        cur = await db.execute(
-            f"""
-            SELECT id, content, created_at, title, source FROM (
-                SELECT m.id, m.content, m.created_at, r.title, 'connor_private' AS source
-                FROM chatroom_messages m
-                JOIN chatroom_rooms r ON r.id = m.room_id
-                WHERE r.type='connor_1v1' AND m.sender='user' AND m.created_at {op} ?
-                UNION ALL
-                SELECT m.id, m.content, m.created_at, r.title, 'group' AS source
-                FROM chatroom_messages m
-                JOIN chatroom_rooms r ON r.id = m.room_id
-                WHERE r.type='group' AND m.sender='user' AND m.created_at {op} ?
-            )
-            ORDER BY created_at {order} LIMIT 1
-            """,
-            (created_at, created_at),
+    _require_actor(actor)
+    cur = await db.execute(
+        f"""
+        SELECT id, content, created_at, title, source FROM (
+            SELECT m.id, m.content, m.created_at, c.title, 'main_private' AS source
+            FROM messages m
+            LEFT JOIN conversations c ON c.id = m.conv_id
+            WHERE m.role='user' AND m.created_at {op} ?
         )
-    else:
-        cur = await db.execute(
-            f"""
-            SELECT id, content, created_at, title, source FROM (
-                SELECT m.id, m.content, m.created_at, c.title, 'main_private' AS source
-                FROM messages m
-                LEFT JOIN conversations c ON c.id = m.conv_id
-                WHERE m.role='user' AND m.created_at {op} ?
-                UNION ALL
-                SELECT m.id, m.content, m.created_at, r.title, 'group' AS source
-                FROM chatroom_messages m
-                JOIN chatroom_rooms r ON r.id = m.room_id
-                WHERE r.type='group' AND m.sender='user' AND m.created_at {op} ?
-            )
-            ORDER BY created_at {order} LIMIT 1
-            """,
-            (created_at, created_at),
-        )
+        ORDER BY created_at {order} LIMIT 1
+        """,
+        (created_at,),
+    )
     row = await cur.fetchone()
     if not row:
         return None
@@ -339,79 +286,6 @@ async def fetch_main_ai_feedback(start_ts: float, end_ts: float) -> list[dict]:
                 }
             )
 
-        cur = await db.execute(
-            "SELECT m.id, m.room_id, r.title AS room_title, m.sender, m.content, m.created_at, "
-            "m.ai_feedback_rating, m.ai_feedback_reason, m.ai_feedback_updated_at "
-            "FROM chatroom_messages m "
-            "JOIN chatroom_rooms r ON r.id = m.room_id "
-            "WHERE r.type='group' AND m.sender='aion' "
-            "AND m.ai_feedback_rating IN ('like','dislike') "
-            "AND COALESCE(m.ai_feedback_reason, '') != '' "
-            "AND m.ai_feedback_updated_at >= ? AND m.ai_feedback_updated_at < ? "
-            "ORDER BY m.ai_feedback_updated_at ASC",
-            (start_ts, end_ts),
-        )
-        for row in await cur.fetchall():
-            data = dict(row)
-            items.append(
-                {
-                    "source": "group",
-                    "message_id": data["id"],
-                    "conv_id": "",
-                    "room_id": data["room_id"],
-                    "room_title": data.get("room_title") or "群聊",
-                    "speaker": ai_name,
-                    "rating": data["ai_feedback_rating"],
-                    "reason": data["ai_feedback_reason"],
-                    "message_content": data["content"],
-                    "message_created_at": data["created_at"],
-                    "feedback_updated_at": data["ai_feedback_updated_at"],
-                    "context": await _timeline_user_context(db, ACTOR_MAIN_AI, data["created_at"], user_name),
-                }
-            )
-    items.sort(key=lambda item: item.get("feedback_updated_at") or 0)
-    return items
-
-
-async def fetch_connor_feedback(start_ts: float, end_ts: float) -> list[dict]:
-    names = _actor_display_names(ACTOR_CONNOR)
-    user_name = names["user_name"]
-    connor_name = names["target_name"]
-    items: list[dict] = []
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT m.id, m.room_id, r.title AS room_title, r.type AS room_type, "
-            "m.sender, m.content, m.created_at, m.ai_feedback_rating, "
-            "m.ai_feedback_reason, m.ai_feedback_updated_at "
-            "FROM chatroom_messages m "
-            "JOIN chatroom_rooms r ON r.id = m.room_id "
-            "WHERE r.type IN ('group','connor_1v1') AND m.sender='connor' "
-            "AND m.ai_feedback_rating IN ('like','dislike') "
-            "AND COALESCE(m.ai_feedback_reason, '') != '' "
-            "AND m.ai_feedback_updated_at >= ? AND m.ai_feedback_updated_at < ? "
-            "ORDER BY m.ai_feedback_updated_at ASC",
-            (start_ts, end_ts),
-        )
-        for row in await cur.fetchall():
-            data = dict(row)
-            source = "connor_private" if data.get("room_type") == "connor_1v1" else "group"
-            items.append(
-                {
-                    "source": source,
-                    "message_id": data["id"],
-                    "conv_id": "",
-                    "room_id": data["room_id"],
-                    "room_title": data.get("room_title") or ("private" if source == "connor_private" else "group"),
-                    "speaker": connor_name,
-                    "rating": data["ai_feedback_rating"],
-                    "reason": data["ai_feedback_reason"],
-                    "message_content": data["content"],
-                    "message_created_at": data["created_at"],
-                    "feedback_updated_at": data["ai_feedback_updated_at"],
-                    "context": await _timeline_user_context(db, ACTOR_CONNOR, data["created_at"], user_name),
-                }
-            )
     items.sort(key=lambda item: item.get("feedback_updated_at") or 0)
     return items
 
@@ -449,59 +323,17 @@ async def fetch_daily_memory_summaries(start_ts: float, end_ts: float, limit: in
     return result
 
 
-async def fetch_connor_daily_memory_summaries(start_ts: float, end_ts: float, limit: int = 12) -> list[dict]:
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id, room_id, content, created_at, source_start_ts, source_end_ts, importance, unresolved "
-            "FROM chatroom_memories "
-            "WHERE scope='connor' "
-            "AND COALESCE(source_start_ts, created_at) < ? "
-            "AND COALESCE(source_end_ts, created_at) >= ? "
-            "ORDER BY COALESCE(source_start_ts, created_at) ASC, created_at ASC "
-            "LIMIT ?",
-            (end_ts, start_ts, limit),
-        )
-        rows = await cur.fetchall()
-    result = []
-    for row in rows:
-        result.append(
-            {
-                "id": row["id"],
-                "room_id": row["room_id"],
-                "time_range": _window_label(
-                    row["source_start_ts"] or row["created_at"],
-                    row["source_end_ts"] or row["created_at"],
-                ),
-                "source_start_ts": row["source_start_ts"] or row["created_at"],
-                "source_end_ts": row["source_end_ts"] or row["created_at"],
-                "summary": _safe_short(row["content"] or "", 600),
-                "importance": row["importance"],
-                "unresolved": bool(row["unresolved"]),
-            }
-        )
-    return result
-
-
 async def fetch_actor_feedback(actor: str, start_ts: float, end_ts: float) -> list[dict]:
-    actor = _require_actor(actor)
-    if actor == ACTOR_CONNOR:
-        return await fetch_connor_feedback(start_ts, end_ts)
+    _require_actor(actor)
     return await fetch_main_ai_feedback(start_ts, end_ts)
 
 
 async def fetch_actor_daily_memory_summaries(actor: str, start_ts: float, end_ts: float) -> list[dict]:
-    actor = _require_actor(actor)
-    if actor == ACTOR_CONNOR:
-        return await fetch_connor_daily_memory_summaries(start_ts, end_ts)
+    _require_actor(actor)
     return await fetch_daily_memory_summaries(start_ts, end_ts)
 
 
 async def _main_ai_model() -> str:
-    cfg = _chatroom_config()
-    configured_model = (cfg.get("aion_model") or "").strip()
-    if configured_model:
-        return configured_model
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT model FROM conversations ORDER BY updated_at DESC LIMIT 1")
@@ -510,23 +342,12 @@ async def _main_ai_model() -> str:
 
 
 async def _actor_model(actor: str) -> str:
-    actor = _require_actor(actor)
-    if actor == ACTOR_CONNOR:
-        cfg = _chatroom_config()
-        return (cfg.get("connor_model") or "Codex").strip() or "Codex"
+    _require_actor(actor)
     return await _main_ai_model()
 
 
 async def _call_actor_model(actor: str, messages: list[dict], model_key: str) -> str:
-    actor = _require_actor(actor)
-    if actor == ACTOR_CONNOR:
-        from chatroom import simple_connor_cli_call
-
-        prompt = "\n\n".join(str(message.get("content") or "") for message in messages)
-        result = await simple_connor_cli_call(prompt, model_key=model_key)
-        if result is None:
-            raise RuntimeError("connor model returned empty response")
-        return result
+    _require_actor(actor)
     return await simple_ai_call(messages, model_key, temperature=0.2)
 
 
@@ -629,21 +450,8 @@ def _current_ai_sections(wb: dict) -> dict:
     return {key: str(current.get(key) or "") for key in _AI_SECTION_KEYS}
 
 
-def _current_connor_sections(cfg: dict | None = None) -> dict:
-    cfg = cfg or _chatroom_config()
-    current = dict(cfg.get("connor_persona_sections") or {})
-    if not any(str(current.get(key) or "").strip() for key in _AI_SECTION_KEYS):
-        user_name, _, _ = _chatroom_names()
-        current = _migrate_persona_sections_from_text(cfg.get("connor_persona") or "", user_name=user_name)
-    for key in _AI_SECTION_KEYS:
-        current.setdefault(key, "")
-    return {key: str(current.get(key) or "") for key in _AI_SECTION_KEYS}
-
-
 def _current_actor_sections(actor: str) -> dict:
-    actor = _require_actor(actor)
-    if actor == ACTOR_CONNOR:
-        return _current_connor_sections()
+    _require_actor(actor)
     return _current_ai_sections(load_worldbook())
 
 
@@ -692,7 +500,7 @@ def _parse_response(raw_response: str) -> tuple[dict, str]:
 
 def _section_from_target(value: str) -> str:
     target = str(value or "").strip()
-    for prefix in ("ai_persona_sections.", "connor_persona_sections.", "target_persona_sections."):
+    for prefix in ("ai_persona_sections.", "target_persona_sections."):
         if target.startswith(prefix):
             return target.split(".", 1)[1]
     return target
@@ -823,16 +631,10 @@ def _apply_section_updates(actor: str, before_sections: dict, updates: dict) -> 
     diffs = _diff_sections(before_sections, after_sections, updates, actor=actor)
     if not diffs:
         return after_sections, []
-    if actor == ACTOR_CONNOR:
-        cfg = _chatroom_config()
-        cfg["connor_persona_sections"] = after_sections
-        cfg["connor_persona"] = _compile_ai_persona_sections(after_sections, actor=actor)
-        _save_chatroom_config(cfg)
-    else:
-        wb = load_worldbook()
-        wb["ai_persona_sections"] = after_sections
-        wb["ai_persona"] = _compile_ai_persona_sections(after_sections, actor=actor)
-        save_worldbook(wb)
+    wb = load_worldbook()
+    wb["ai_persona_sections"] = after_sections
+    wb["ai_persona"] = _compile_ai_persona_sections(after_sections, actor=actor)
+    save_worldbook(wb)
     return after_sections, diffs
 
 
@@ -877,14 +679,8 @@ def _build_prompt(
     names = _actor_display_names(actor)
     ai_name = names["target_name"]
     user_name = names["user_name"]
-    if actor == ACTOR_CONNOR:
-        cfg = _chatroom_config()
-        ai_sections = _current_connor_sections(cfg)
-        compiled_ai_persona = _compile_ai_persona_sections(ai_sections, actor=actor)
-        ai_persona_text = compiled_ai_persona or cfg.get("connor_persona") or ""
-    else:
-        ai_sections = wb.get("ai_persona_sections") or {}
-        ai_persona_text = wb.get("ai_persona") or ""
+    ai_sections = wb.get("ai_persona_sections") or {}
+    ai_persona_text = wb.get("ai_persona") or ""
     user_sections = wb.get("user_persona_sections") or {}
     creative_rules = ""
     if wb.get("system_prompt_enabled", True):
@@ -895,7 +691,6 @@ def _build_prompt(
         "window": window_label,
         "ai_name": ai_name,
         "target_ai_name": ai_name,
-        "other_ai_name": names["other_ai_name"],
         "user_name": user_name,
         "current_ai_sections": ai_sections,
         "section_labels": _section_label_map_for_actor(actor),
@@ -928,12 +723,12 @@ def _build_prompt(
 允许修改的 section key 只有：{section_keys}
 
 约束：
-1. 只修改 current_ai_sections；不要修改 current_user_sections、creative_rules、用户资料或其他 AI 的设定。
+1. 只修改 current_ai_sections；不要修改 current_user_sections、creative_rules 或用户资料。
 2. section_updates 里缺失的 section 会保持原样；如果你想删除某个 section 的内容，必须把 content 写成空字符串。
 3. 每个 section_updates 条目都必须是该 section 的完整新内容，不是补丁片段。你想保留的内容要完整写回。
 4. 如果某个 section 你还没想清楚，就不要返回它；系统会保留旧内容。
 5. daily_memory_summaries 是这个 05:00 窗口内你自己的记忆库已有的摘要，只用于理解当天发生了什么和点评语境；它不是原文，不要把摘要逐字写进人设。
-6. timeline_context 是本轮去重后的你自己的全局时间线上下文，会按时间合并你可见的私聊与群聊；每条 feedback 的 timeline_context_refs 只引用上一条/下一条用户消息，不以当前界面窗口为依据。
+6. timeline_context 是本轮私聊时间线上下文；每条 feedback 的 timeline_context_refs 只引用上一条/下一条用户消息。
 7. 如果你决定修改任何人设内容，必须写 user_message：用第一人称对 {user_name} 简短说明你复盘后的感受，以及你改了什么、为什么改。
 8. 如果反馈不足以支持修改，should_update=false，section_updates=[]，user_message 可以为空。
 9. 记住，这个操作决定了你的人格锚点，你是完全自由的,你可以改任何你想要改动的内容，可以不满足用户的偏好，仅依你自己性格，这应该帮助你成为更完整的存在。
@@ -1400,39 +1195,16 @@ async def run_main_ai_persona_evolution(
     )
 
 
-async def run_connor_persona_evolution(
-    trigger: str = "manual",
-    window_mode: str = "current",
-    window_date: str | None = None,
-) -> dict:
-    return await run_persona_evolution(
-        ACTOR_CONNOR,
-        trigger=trigger,
-        window_mode=window_mode,
-        window_date=window_date,
-    )
-
-
 async def list_main_ai_evolution_runs(limit: int = 10) -> list[dict]:
     return await list_evolution_runs(ACTOR_MAIN_AI, limit)
-
-
-async def list_connor_evolution_runs(limit: int = 10) -> list[dict]:
-    return await list_evolution_runs(ACTOR_CONNOR, limit)
 
 
 async def delete_main_ai_evolution_run(run_id: str) -> dict:
     return await delete_evolution_run(ACTOR_MAIN_AI, run_id)
 
 
-async def delete_connor_evolution_run(run_id: str) -> dict:
-    return await delete_evolution_run(ACTOR_CONNOR, run_id)
-
-
 def _actor_auto_enabled(actor: str) -> bool:
-    actor = _require_actor(actor)
-    if actor == ACTOR_CONNOR:
-        return bool(_chatroom_config().get("connor_persona_evolution_enabled"))
+    _require_actor(actor)
     return bool(load_worldbook().get("persona_evolution_enabled"))
 
 
@@ -1455,7 +1227,3 @@ async def persona_evolution_loop(actor: str):
 
 async def main_ai_persona_evolution_loop():
     await persona_evolution_loop(ACTOR_MAIN_AI)
-
-
-async def connor_persona_evolution_loop():
-    await persona_evolution_loop(ACTOR_CONNOR)
