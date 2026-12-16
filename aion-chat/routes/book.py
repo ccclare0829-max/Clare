@@ -585,22 +585,13 @@ THEATER_ANNOTATE_PROMPT_TEMPLATE = """你正在和{user_name}一起阅读小剧�
 
 @router.post("/api/books/{book_id}/chapters/{ch_idx}/annotate")
 async def annotate_segment(book_id: str, ch_idx: int, body: AnnotateRequest):
-    """
-    对指定章节的指定段落段进行 AI 批注（Aion + Connor 并行）。
-    使用 SSE 返回进度，最终返回批注结果。
-    """
+    """Generate a single companion annotation for the requested segment."""
     seg_idx = body.segment_index
     lock_key = f"{book_id}:{ch_idx}:{seg_idx}"
-
-    # 获取/创建幂等锁
-    if lock_key not in _annotating_locks:
-        _annotating_locks[lock_key] = asyncio.Lock()
-    lock = _annotating_locks[lock_key]
-
+    lock = _annotating_locks.setdefault(lock_key, asyncio.Lock())
     if lock.locked():
         raise HTTPException(409, "该段正在批注中，请稍候")
 
-    # 加载章节数据 + 书名
     async with get_db() as db:
         db.row_factory = _row_dict
         row = await db.execute("""
@@ -612,32 +603,20 @@ async def annotate_segment(book_id: str, ch_idx: int, body: AnnotateRequest):
             raise HTTPException(404, "章节不存在")
         if body.chapter_id is not None and body.chapter_id != chapter["id"]:
             raise HTTPException(409, "章节已更新，请重新打开本章后邀请共读")
-
         brow = await db.execute("SELECT title, author FROM books WHERE book_id = ?", (book_id,))
         book = await brow.fetchone()
-        book_title = book['title'] if book else '未知'
-        book_author = (book.get('author') or '未知作者') if book else '未知作者'
 
-    paragraphs = json.loads(chapter['paragraphs'])
-    segments_meta = json.loads(chapter['segments_meta'])
-
-    if seg_idx < 0 or seg_idx >= len(segments_meta):
-        raise HTTPException(400, f"segment_index 超出范围 (0-{len(segments_meta)-1})")
-
-    seg = segments_meta[seg_idx]
-    start_p, end_p = seg['start_p'], seg['end_p']
-
-    # 构建文本
-    annotate_text = build_annotate_text(paragraphs, start_p, end_p, seg)
-
-    # 加载上下文
-    prev_summaries = await _get_prev_summaries(book_id, ch_idx, limit=3)
-    chat_context = await _get_chat_context_merged(limit=15)
-
-    # 构建 Aion prompt
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name", "AI")
-    connor_name = load_chatroom_config().get("connor_name", "Connor")
+    paragraphs = json.loads(chapter["paragraphs"])
+    segments = json.loads(chapter["segments_meta"])
+    if seg_idx < 0 or seg_idx >= len(segments):
+        raise HTTPException(400, f"segment_index 超出范围 (0-{len(segments)-1})")
+    segment = segments[seg_idx]
+    start_p, end_p = segment["start_p"], segment["end_p"]
+    text = build_annotate_text(paragraphs, start_p, end_p, segment)
+    previous = await _get_prev_summaries(book_id, ch_idx, limit=3)
+    context = await _get_chat_context_merged(limit=15)
+    worldbook = load_worldbook()
+    ai_name = worldbook.get("ai_name", "AI")
     model_key = body.model_key or DEFAULT_MODEL
     if model_key not in MODELS:
         model_key = DEFAULT_MODEL
@@ -645,59 +624,32 @@ async def annotate_segment(book_id: str, ch_idx: int, body: AnnotateRequest):
         model_key = next(iter(MODELS)) if MODELS else None
     if not model_key:
         raise HTTPException(500, "没有可用的 AI 模型")
+    messages = _build_annotate_messages(
+        worldbook, text, chapter["title"], previous, start_p, end_p, context,
+        book["title"] if book else "未知",
+        (book.get("author") or "未知作者") if book else "未知作者",
+        theater_novel=book_id.startswith("theater_"),
+    )
 
-    aion_messages = _build_annotate_messages(wb, annotate_text, chapter['title'],
-                                              prev_summaries, start_p, end_p, chat_context, book_title, book_author, theater_novel=book_id.startswith('theater_'))
-
-    # 检查 Connor 是否可用
-    connor_available = False
-
-    # SSE 流式返回
     async def generate():
         async with lock:
-            yield f"data: {json.dumps({'type': 'start', 'segment_index': seg_idx, 'connor_available': connor_available})}\n\n"
-
-            # 并行执行 Aion 和 Connor 批注
-            aion_task = asyncio.create_task(_run_aion_annotation(aion_messages, model_key))
-            connor_task = None
-            if connor_available:
-                connor_messages = _build_connor_annotate_messages(
-                    wb, annotate_text, chapter['title'], prev_summaries, start_p, end_p, chat_context, book_title, book_author, theater_novel=book_id.startswith('theater_'))
-                connor_task = asyncio.create_task(_run_connor_annotation(connor_messages))
-
-            # 等待 Aion 完成
-            aion_text, aion_error = await aion_task
-            if aion_error:
-                yield f"data: {json.dumps({'type': 'aion_error', 'message': aion_error})}\n\n"
+            yield "data: " + json.dumps({"type": "start", "segment_index": seg_idx}) + "\\n\\n"
+            result_text, error = await _run_aion_annotation(messages, model_key)
+            if error:
+                yield "data: " + json.dumps({"type": "aion_error", "message": error}) + "\\n\\n"
             else:
-                aion_result = _parse_annotation_json(aion_text, start_p, end_p)
-                if aion_result:
-                    await _save_annotations(book_id, ch_idx, seg_idx, aion_result, annotator='aion', expected_chapter_id=chapter['id'])
-                    yield f"data: {json.dumps({'type': 'aion_result', 'annotations': aion_result['annotations'], 'summary': aion_result['summary'], 'segment_index': seg_idx})}\n\n"
+                result = _parse_annotation_json(result_text, start_p, end_p)
+                if result:
+                    await _save_annotations(book_id, ch_idx, seg_idx, result, annotator="aion", expected_chapter_id=chapter["id"])
+                    yield "data: " + json.dumps({"type": "aion_result", "annotations": result["annotations"], "summary": result["summary"], "segment_index": seg_idx}) + "\\n\\n"
                 else:
-                    yield f"data: {json.dumps({'type': 'aion_error', 'message': f'{ai_name} 返回格式解析失败'})}\n\n"
-
-            # 等待 Connor 完成
-            if connor_task:
-                connor_text, connor_error = await connor_task
-                if connor_error:
-                    yield f"data: {json.dumps({'type': 'connor_error', 'message': connor_error})}\n\n"
-                else:
-                    connor_result = _parse_annotation_json(connor_text, start_p, end_p)
-                    if connor_result:
-                        await _save_annotations(book_id, ch_idx, seg_idx, connor_result, annotator='connor', expected_chapter_id=chapter['id'])
-                        yield f"data: {json.dumps({'type': 'connor_result', 'annotations': connor_result['annotations'], 'summary': connor_result['summary'], 'segment_index': seg_idx})}\n\n"
-                    else:
-                        yield f"data: {json.dumps({'type': 'connor_error', 'message': f'{connor_name} 返回格式解析失败'})}\n\n"
-
+                    yield "data: " + json.dumps({"type": "aion_error", "message": f"{ai_name} 返回格式解析失败"}) + "\\n\\n"
             async with get_db() as db:
-                if not await _chapter_matches(db, book_id, ch_idx, chapter['id']):
-                    yield 'data: ' + json.dumps({'type':'error', 'message':'章节已更新，请重新打开本章'}) + '\n\n'
+                if not await _chapter_matches(db, book_id, ch_idx, chapter["id"]):
+                    yield "data: " + json.dumps({"type": "error", "message": "章节已更新，请重新打开本章"}) + "\\n\\n"
                     return
-
-            # 更新 segments_meta 状态
-            await _update_segment_status(book_id, ch_idx, seg_idx, 'done', expected_chapter_id=chapter['id'])
-            yield "data: {\"type\": \"done\"}\n\n"
+            await _update_segment_status(book_id, ch_idx, seg_idx, "done", expected_chapter_id=chapter["id"], pending_annotators=[])
+            yield "data: {\\"type\\": \\"done\\"}\\n\\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 
@@ -744,8 +696,7 @@ async def annotate_all_segments(book_id: str, ch_idx: int, body: AnnotateAllRequ
     if not model_key:
         raise HTTPException(500, "没有可用的 AI 模型")
 
-    # 预先检测 Connor 可用性（整个批注流程中只检查一次）
-    connor_available = False
+    
 
     # The worker owns model calls and persistence; closing SSE only detaches a viewer.
     key = (book_id, ch_idx, chapter['id'])
@@ -787,34 +738,34 @@ async def annotate_all_segments(book_id: str, ch_idx: int, body: AnnotateAllRequ
                             context = await _get_chat_context_merged(limit=15)
                             names = {'aion': wb.get('ai_name', 'AI')}
 
-                            async def annotate(who):
+                            if 'aion' in missing:
                                 try:
-                                    builder = _build_annotate_messages if who == 'aion' else _build_connor_annotate_messages
-                                    messages = builder(wb, annotate_text, chapter['title'], prev, start_p, end_p,
-                                                       context, book_title, book_author, theater_novel=book_id.startswith('theater_'))
-                                    text, error = await (_run_aion_annotation(messages, model_key) if who == 'aion' else _run_connor_annotation(messages))
-                                    result = _parse_annotation_json(text, start_p, end_p) if not error else None
+                                    messages = _build_annotate_messages(
+                                        wb, annotate_text, chapter['title'], prev, start_p, end_p,
+                                        context, book_title, book_author,
+                                        theater_novel=book_id.startswith('theater_'),
+                                    )
+                                    generated_text, error = await _run_aion_annotation(messages, model_key)
+                                    result = _parse_annotation_json(generated_text, start_p, end_p) if not error else None
                                     if not result:
-                                        raise RuntimeError(error or '格式解析失败')
-                                    if not await _save_annotations(book_id, ch_idx, seg_idx, result, annotator=who, expected_chapter_id=chapter['id']):
+                                        raise RuntimeError(error or '批注格式解析失败')
+                                    if not await _save_annotations(book_id, ch_idx, seg_idx, result, annotator='aion', expected_chapter_id=chapter['id']):
                                         raise RuntimeError('章节已更新')
-                                    results[who] = result
-                                    # Persist and display each companion independently of the slower one.
-                                    emit(dict(type='companion_done', segment_index=seg_idx, who=who, **result))
-                                    return True
+                                    results['aion'] = result
+                                    emit(dict(type='companion_done', segment_index=seg_idx, who='aion', **result))
+                                    complete = True
                                 except Exception as exc:
-                                    logger.warning('Co-reading %s chapter=%s segment=%s who=%s: %s', book_id, ch_idx, seg_idx, who, exc)
-                                    emit(dict(type='segment_error', segment_index=seg_idx, who=who, message=f'{names[who]}: {exc}'))
-                                    return False
+                                    logger.warning('Co-reading %s chapter=%s segment=%s: %s', book_id, ch_idx, seg_idx, exc)
+                                    emit(dict(type='segment_error', segment_index=seg_idx, who='aion', message=f"{wb.get('ai_name', 'AI')}: {exc}"))
+                                    complete = False
+                            else:
+                                complete = True
 
-                            outcomes = await asyncio.gather(*(annotate(who) for who in missing))
-                            complete = all(outcomes)
                         else:
                             complete = True
                         # A temporarily unavailable companion may still have a pending reread.
-                        complete = complete
                         status = 'done' if complete and 'aion' in results else 'partial'
-                        if not await _update_segment_status(book_id, ch_idx, seg_idx, status, expected_chapter_id=chapter['id']):
+                        if not await _update_segment_status(book_id, ch_idx, seg_idx, status, expected_chapter_id=chapter['id'], pending_annotators=[]):
                             raise RuntimeError('章节已更新，请重新打开本章')
                         emit(dict(type='segment_done', segment_index=seg_idx, status=status,
                                   aion_annotations=results.get('aion', {}).get('annotations', []),
