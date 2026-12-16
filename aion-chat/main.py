@@ -75,7 +75,6 @@ from routes import date_theater as date_theater_routes
 from routes import gift as gift_routes
 from routes import wallpaper as wallpaper_routes
 from routes import playground as playground_routes
-from routes import chatroom as chatroom_routes
 from capabilities import pat_router
 from chat_ambience import router as chat_ambience_router
 from rps import router as rps_router
@@ -84,7 +83,6 @@ from routes import table_games as table_games_routes
 from routes import undercover as undercover_routes
 from routes import seeky as seeky_routes
 from routes import wallet as wallet_routes
-from routes import connor_wallet as connor_wallet_routes
 from routes import health as health_routes
 from routes import band_commands as band_commands_routes
 from routes import phone_screen as phone_screen_routes
@@ -113,11 +111,10 @@ from activity import pc_tracker, pc_display_tracker
 from memory import auto_digest, close_embedding_client
 from memory_compression import migrate_legacy_daily_capsules
 from memory_compression_scheduler import auto_calendar_compression_loop
-from chatroom import _connor_1v1_auto_digest_loop, get_chatroom_names
 from music_station import init_music_station
 from autonomy import idle_autonomy_mgr
 from visitor_lounge.board_patrol import board_patrol_mgr
-from persona_evolution import main_ai_persona_evolution_loop, connor_persona_evolution_loop
+from persona_evolution import main_ai_persona_evolution_loop
 from asset_manifest import get_client_asset_manifest
 from home_assistant_events import ha_event_listener
 from wechat_openclaw_runtime import openclaw_weixin_runtime
@@ -138,7 +135,7 @@ async def _auto_digest_loop():
     while True:
         await asyncio.sleep(30 * 60)  # 30 分钟
         try:
-            # 检查最后一条用户消息的时间（Aion 私聊 + 群聊取最新的）
+            # 检查主私聊与好友私信的最近活动时间。
             latest_ts = 0
             async with get_db() as db:
                 db.row_factory = aiosqlite.Row
@@ -151,7 +148,7 @@ async def _auto_digest_loop():
                 cur = await db.execute(
                     "SELECT m.created_at FROM chatroom_messages m "
                     "JOIN chatroom_rooms r ON r.id = m.room_id "
-                    "WHERE (m.sender='user' AND r.type='group') OR r.type='peer_dm' "
+                    "WHERE r.type='peer_dm' "
                     "ORDER BY m.created_at DESC LIMIT 1"
                 )
                 row = await cur.fetchone()
@@ -228,12 +225,10 @@ async def lifespan(app: FastAPI):
         print(f"[PCDisplay] ❌ 启动异常: {e}")
     # 自动记忆总结定时任务
     digest_task = asyncio.create_task(_auto_digest_loop())
-    cr_digest_task = asyncio.create_task(_connor_1v1_auto_digest_loop())
     from peer_dm import resume_pending, stop as stop_peer_dm
     await resume_pending()
     compression_task = asyncio.create_task(auto_calendar_compression_loop())
     persona_evolution_task = asyncio.create_task(main_ai_persona_evolution_loop())
-    connor_persona_evolution_task = asyncio.create_task(connor_persona_evolution_loop())
     idle_autonomy_mgr.start()
     board_patrol_mgr.start()
     ha_event_listener.start()
@@ -268,14 +263,11 @@ async def lifespan(app: FastAPI):
             await ha_event_listener.stop()
             idle_autonomy_mgr.stop()
             await board_patrol_mgr.stop()
-            connor_persona_evolution_task.cancel()
             persona_evolution_task.cancel()
-            cr_digest_task.cancel()
             digest_task.cancel()
             compression_task.cancel()
             await asyncio.gather(
-                connor_persona_evolution_task, persona_evolution_task,
-                cr_digest_task, digest_task, compression_task,
+                persona_evolution_task, digest_task, compression_task,
                 return_exceptions=True,
             )
             pc_display_tracker.stop()
@@ -383,7 +375,6 @@ app.include_router(date_theater_routes.router)
 app.include_router(gift_routes.router)
 app.include_router(wallpaper_routes.router)
 app.include_router(playground_routes.router)
-app.include_router(chatroom_routes.router)
 app.include_router(pat_router)
 app.include_router(chat_ambience_router)
 app.include_router(desktop_presence_routes.router)
@@ -401,7 +392,6 @@ except Exception as exc:
     print(f"[billiards] module unavailable: {type(exc).__name__}")
 app.include_router(seeky_routes.router)
 app.include_router(wallet_routes.router)
-app.include_router(connor_wallet_routes.router)
 app.include_router(health_routes.router)
 app.include_router(band_commands_routes.router)
 app.include_router(phone_screen_routes.router)
@@ -509,10 +499,9 @@ async def get_agy_usage():
 
 @app.get("/api/usage")
 async def get_usage():
-    _, ai_name, companion_name = get_chatroom_names()
     return JSONResponse({
-        "agy": {**agy_usage_monitor.snapshot, "display_name": ai_name},
-        "codex": {**codex_usage_monitor.snapshot, "display_name": companion_name},
+        "agy": {**agy_usage_monitor.snapshot, "display_name": "AGY"},
+        "codex": {**codex_usage_monitor.snapshot, "display_name": "Codex CLI"},
     }, headers={"Cache-Control": "no-store"})
 
 @app.post("/api/usage/{source}/refresh")
@@ -624,10 +613,6 @@ async def playground_page():
 @app.get("/playground/explore")
 async def playground_explore_page():
     return FileResponse(BASE_DIR / "static" / "playground.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
-@app.get("/chatroom")
-async def chatroom_page():
-    return FileResponse(BASE_DIR / "static" / "chatroom.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/doudizhu")
 async def doudizhu_page():
