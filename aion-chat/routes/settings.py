@@ -80,13 +80,11 @@ class SettingsUpdate(BaseModel):
     elevenlabs_tts_key: Optional[str] = None
     elevenlabs_tts_model: Optional[str] = None
     elevenlabs_aion_voice_id: Optional[str] = None
-    elevenlabs_connor_voice_id: Optional[str] = None
     gemini_key: Optional[str] = None
     siliconflow_key: Optional[str] = None
     minimax_tts_key: Optional[str] = None
     minimax_tts_model: Optional[str] = None
     minimax_aion_voice_id: Optional[str] = None
-    minimax_connor_voice_id: Optional[str] = None
     gemini_free_key: Optional[str] = None
     aipro_key: Optional[str] = None
     tavily_api_key: Optional[str] = None
@@ -206,11 +204,7 @@ async def get_settings():
         if not k or len(k) < 8:
             return k
         return k[:4] + "*" * (len(k) - 8) + k[-4:]
-    try:
-        from chatroom import get_chatroom_names
-        _user_name, minimax_aion_name, minimax_connor_name = get_chatroom_names()
-    except Exception:
-        minimax_aion_name, minimax_connor_name = "AI", "第二AI"
+    minimax_aion_name = str(load_worldbook().get("ai_name") or "AI").strip()
     image_presets = get_image_gen_presets()
     active_image_preset = resolve_openai_image_preset()
     return {
@@ -221,12 +215,9 @@ async def get_settings():
         "elevenlabs_tts_key": SETTINGS.get("elevenlabs_tts_key", ""),
         "elevenlabs_tts_model": SETTINGS.get("elevenlabs_tts_model", "eleven_v4"),
         "elevenlabs_aion_voice_id": SETTINGS.get("elevenlabs_aion_voice_id", ""),
-        "elevenlabs_connor_voice_id": SETTINGS.get("elevenlabs_connor_voice_id", ""),
         "minimax_tts_model": SETTINGS.get("minimax_tts_model", "speech-2.8-hd"),
         "minimax_aion_voice_id": SETTINGS.get("minimax_aion_voice_id", ""),
-        "minimax_connor_voice_id": SETTINGS.get("minimax_connor_voice_id", ""),
         "minimax_aion_name": minimax_aion_name,
-        "minimax_connor_name": minimax_connor_name,
         "gemini_free_key": SETTINGS.get("gemini_free_key", ""),
         "aipro_key": SETTINGS.get("aipro_key", ""),
         "tavily_api_key": SETTINGS.get("tavily_api_key", ""),
@@ -341,11 +332,11 @@ async def update_settings(body: SettingsUpdate):
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
     if body.elevenlabs_tts_model is not None and body.elevenlabs_tts_model not in elevenlabs_tts.MODELS:
         raise HTTPException(400, "ElevenLabs 模型无效")
-    for field in ("elevenlabs_aion_voice_id", "elevenlabs_connor_voice_id"):
+    for field in ("elevenlabs_aion_voice_id",):
         value = getattr(body, field)
         if value is not None and value.strip() and not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value.strip()):
             raise HTTPException(400, "ElevenLabs 音色 ID 格式不正确")
-    for field in ("elevenlabs_tts_key", "elevenlabs_tts_model", "elevenlabs_aion_voice_id", "elevenlabs_connor_voice_id"):
+    for field in ("elevenlabs_tts_key", "elevenlabs_tts_model", "elevenlabs_aion_voice_id"):
         value = getattr(body, field)
         if value is not None:
             SETTINGS[field] = value.strip()
@@ -395,10 +386,7 @@ async def update_settings(body: SettingsUpdate):
     if body.minimax_tts_model is not None and body.minimax_tts_model not in MINIMAX_TTS_MODELS:
         raise HTTPException(status_code=400, detail="MiniMax 语音模型无效")
     minimax_voice_pattern = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{7,255}$")
-    for field, label in (
-        ("minimax_aion_voice_id", "第一个 MiniMax 音色 ID"),
-        ("minimax_connor_voice_id", "第二个 MiniMax 音色 ID"),
-    ):
+    for field, label in (("minimax_aion_voice_id", "MiniMax 音色 ID"),):
         value = getattr(body, field)
         if value is not None and value.strip() and not minimax_voice_pattern.fullmatch(value.strip()):
             raise HTTPException(status_code=400, detail=f"{label}格式不正确")
@@ -413,8 +401,6 @@ async def update_settings(body: SettingsUpdate):
         SETTINGS["minimax_tts_model"] = body.minimax_tts_model
     if body.minimax_aion_voice_id is not None:
         SETTINGS["minimax_aion_voice_id"] = body.minimax_aion_voice_id.strip()
-    if body.minimax_connor_voice_id is not None:
-        SETTINGS["minimax_connor_voice_id"] = body.minimax_connor_voice_id.strip()
     if body.gemini_free_key is not None:
         SETTINGS["gemini_free_key"] = body.gemini_free_key
     if body.aipro_key is not None:
@@ -804,10 +790,8 @@ async def theater_tts_audio(msg_id: str):
 async def tts_voice_list():
     eleven_voices = []
     eleven_error = ""
-    selected_eleven_ids = list(dict.fromkeys(
-        voice_id for sender in ("aion", "connor")
-        if (voice_id := str(SETTINGS.get(f"elevenlabs_{sender}_voice_id") or "").strip())
-    ))
+    selected_eleven_ids = [str(SETTINGS.get("elevenlabs_aion_voice_id") or "").strip()]
+    selected_eleven_ids = [voice_id for voice_id in selected_eleven_ids if voice_id]
     if SETTINGS.get("elevenlabs_tts_key") and selected_eleven_ids:
         catalog = {}
         try:
@@ -820,21 +804,13 @@ async def tts_voice_list():
     edge_voices = [v for v in EDGE_VOICES if v["uri"] in SETTINGS.get("edge_tts_favorites", [])]
     minimax_voices = []
     if get_key("minimax"):
-        try:
-            from chatroom import get_chatroom_names
-            _user_name, aion_name, connor_name = get_chatroom_names()
-        except Exception:
-            aion_name, connor_name = "AI", "第二AI"
-        for voice_id, name in (
-            (str(SETTINGS.get("minimax_aion_voice_id") or "").strip(), aion_name),
-            (str(SETTINGS.get("minimax_connor_voice_id") or "").strip(), connor_name),
-        ):
-            if voice_id:
-                minimax_voices.append({
-                    "uri": f"{MINIMAX_VOICE_PREFIX}{voice_id}",
-                    "customName": f"{name} · 克隆音色",
-                    "provider": "minimax",
-                })
+        voice_id = str(SETTINGS.get("minimax_aion_voice_id") or "").strip()
+        if voice_id:
+            minimax_voices.append({
+                "uri": f"{MINIMAX_VOICE_PREFIX}{voice_id}",
+                "customName": f"{str(load_worldbook().get('ai_name') or 'AI').strip()} · 克隆音色",
+                "provider": "minimax",
+            })
     key = get_key("siliconflow")
     if not key:
         return {"voices": minimax_voices + eleven_voices + edge_voices, "error": eleven_error}
