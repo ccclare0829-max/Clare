@@ -602,8 +602,6 @@ let chapterData = null;     // 当前章节详细数据
 let saveProgressTimer = null;
 let aiName = 'AI';          // AI 名字，从章节 API 获取
 let userName = '你';         // 用户名字
-let connorName = '另一位伴侣';  // Connor 名字
-let askTarget = 'aion';     // 当前提问目标：'aion' | 'connor' | 'group'
 let managing = false;       // 书架管理模式（显示删除按钮）
 let libraryScrollTop = 0;   // 进入阅读器前书架的滚动位置
 const subPage = document.querySelector('.sub-page');
@@ -939,8 +937,7 @@ async function loadChapter(chIdx) {
   chapterData = res;
   if (res.ai_name) aiName = res.ai_name;
   if (res.user_name) userName = res.user_name;
-  if (res.connor_name) connorName = res.connor_name;
-  window.ReadingSpeech?.setChapter(currentBook.book_id, chIdx, [aiName, connorName]);
+  window.ReadingSpeech?.setChapter(currentBook.book_id, chIdx, [aiName]);
 
   // 标题 + 字数
   const title = res.chapter.title || `第 ${chIdx + 1} 章`;
@@ -991,10 +988,9 @@ function renderTOC() {
     const segments = ch.segments_meta || [];
     const total = segments.length;
     const counts = ch.read_counts || {};
-    const complete = total > 0 && counts.aion === total && counts.connor === total;
-    const started = counts.aion > 0 || counts.connor > 0;
-    const progress = complete ? '已读' : started ? [[aiName, counts.aion], [connorName, counts.connor]]
-      .map(([name, n]) => `${name} ${n === total ? '已读' : (n || 0) + '/' + total + ' 段'}`).join(' · ') : '';
+    const complete = total > 0 && counts.aion === total;
+    const started = counts.aion > 0;
+    const progress = complete ? '已读' : started ? `${aiName} ${counts.aion}/${total} 段` : '';
     return `<div class="toc-item ${isCurrent ? 'current' : ''}"
                  onclick="loadChapter(${ch.chapter_index}); toggleTOC();">
       <span class="toc-status ${complete ? 'has-anno' : started ? 'partial' : 'no-anno'}"></span>
