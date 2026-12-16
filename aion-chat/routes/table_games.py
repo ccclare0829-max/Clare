@@ -13,11 +13,11 @@ from pydantic import BaseModel, Field
 import tabletop
 import tabletop_wallet as wallet
 from tabletop_reports import result_card, last_active_group
-from billiards.reports import save_chat_card
+from table_shared import save_chat_card
 from config import DATA_DIR, DEFAULT_MODEL, DB_PATH
 from game_seeky import build_seeky_game_messages, collect_seeky_text, get_cached_seeky_name, load_seeky_profile
 from routes import doudizhu as companion
-from billiards.companionship import spoken_text, table_context_text
+from table_shared import spoken_text, table_context_text
 
 router = APIRouter(prefix='/api/table-games', tags=['table-games'])
 AI_PLAYERS = ('aion', 'connor', 'seeky')

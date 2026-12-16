@@ -42,28 +42,6 @@ async def last_active_window():
         return max(candidates, key=lambda c: c[0])[1] if candidates else None
 
 
-def result_card(game, result, labels):
-    players = [{'actor': actor, 'name': labels[actor]} for actor in game['players']]
-    winner, loser = (players[result['winner']]['name'], players[1-result['winner']]['name'])
-    score = result['score']
-    content = (f"【台球战报 · 第{result['rack']}局】\n"
-               f"{winner}获胜，{loser}落败。\n"
-               f"累计胜局：{players[0]['name']} {score[0]} : {score[1]} {players[1]['name']}。\n"
-               f"本局共 {result['shots']} 杆；{result['reason']}。")
-    if result.get('match_complete'):
-        content += f"\n本场结束：{winner}以 {score[result['winner']]}:{score[1-result['winner']]} 赢得本场比赛。"
-    card = {'type': 'billiards_result', 'game_id': game['id'], 'rack': result['rack'],
-            'players': players, 'winner': result['winner'], 'score': score,
-            'shots': result['shots'], 'reason': result['reason'], 'finished_at': result.get('finished_at'),
-            'match_complete': result.get('match_complete', False)}
-    return content, [card, {'type': 'system_model_context'}]
-
-
-async def save_result_card(game, result, target, labels):
-    content, attachments = result_card(game, result, labels)
-    return await save_chat_card(f"pool_result_{game['id']}_{result['rack']}", content, attachments, target)
-
-
 async def save_chat_card(message_id, content, attachments, target):
     """Persist a compact game report using the same routing and sync as daily chat."""
     from database import get_db
@@ -100,3 +78,31 @@ async def save_chat_card(message_id, content, attachments, target):
         await db.commit()
     await broadcast_synced(manager, event, seq)
     return True
+
+
+import re
+from expressive_voice_markup import strip_voice_blocks
+
+
+def spoken_text(text):
+    """Keep dialogue while removing private thoughts and PAT/voice markup."""
+    text = re.sub(r'[\[【](?:心里嘀咕|内心嘀咕|内心独白|心理活动)\s*[：:][^\]】]*(?:[\]】]|$)', '', text)
+    text = re.sub(r'<(think|thinking)>[\s\S]*?(?:</\1>|$)', '', text, flags=re.I)
+    def voice(match):
+        payload = match.group(1)
+        content = re.search(r'(?:^|[|｜])\s*(?:内容|台词)\s*[=：:]\s*(.*)', payload, flags=re.S)
+        return content.group(1).strip() if content else ('' if '方向=' in payload else payload.strip())
+    text = re.sub(r'[\[【]语音\s*[|｜:：]\s*([^\]】]*)(?:[\]】]|$)', voice, text)
+    text = strip_voice_blocks(text)
+    text = re.sub(r'\[PAT\s*[：:]\s*[^\]]*(?:\]|$)', '', text, flags=re.I)
+    return text.strip()
+
+
+def table_context_text(text):
+    """Clean a table-only copy of daily context, retaining speech and timestamps."""
+    text = re.sub(
+        r'(?m)^\[(?:能力与工具规则|系统能力)\][ \t]*\r?\n[\s\S]*?(?=^\[[^\]\n:：|]+\][ \t]*$|\Z)',
+        '', text,
+    )
+    return spoken_text(text)
+

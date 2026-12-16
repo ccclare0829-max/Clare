@@ -72,7 +72,6 @@ QUIET_ACTIONS = (
     "web_roam",
     "album_browse",
     "book_read",
-    "billiards_play",
     "memory_browse",
     "home_dynamics",
     "xhs_roam",
@@ -90,7 +89,6 @@ ACTION_DEFS = {
     "rest": "什么都不做，继续休息",
     "private_chat": "主动联系用户说点此刻想说的话",
     "seeky_interaction": "和宠物鲸鱼 Seeky 互动",
-    "billiards_play": "邀请你一起打一局休闲台球（算法负责击球，可以边打边聊）",
     "home_dynamics": "查看近期家庭动态",
     "memory_browse": "按需翻看一段旧记忆",
     "album_browse": "翻看家庭相册（随机两张未看过的照片）",
@@ -749,20 +747,12 @@ def _sample_action_candidates(enabled: list[str], recent_actions: list[dict], *,
     quiet_pool = [key for key in pool if key in QUIET_ACTIONS]
     interactive_pool = [key for key in pool if key not in QUIET_ACTIONS]
 
-    has_role_chat = "role_chat" in interactive_pool
-    sampled_interactive_pool = (
-        [key for key in interactive_pool if key != "role_chat"]
-        if has_role_chat
-        else list(interactive_pool)
-    )
-    target_interactive = 1 if sampled_interactive_pool else 0
+    target_interactive = 1 if interactive_pool else 0
     chosen_interactive = _weighted_sample_without_replacement(
-        sampled_interactive_pool,
-        [weight_for(key) for key in sampled_interactive_pool],
+        interactive_pool,
+        [weight_for(key) for key in interactive_pool],
         target_interactive,
     )
-    if has_role_chat:
-        chosen_interactive.append("role_chat")
 
     base_interactive_slots = 1 if interactive_pool else 0
     target_quiet = min(len(quiet_pool), 4 - base_interactive_slots)
@@ -810,8 +800,6 @@ async def _build_action_descriptions(
                 descriptions["home_dynamics"] = f"查看近期家庭动态（近 6 小时有 {len(items)} 条动态）"
         except Exception:
             pass
-    if "billiards_play" in descriptions:
-        descriptions["billiards_play"] = "邀请你去台球室打一局休闲台球（算法击球，可边打边聊）"
     if "xhs_roam" in descriptions:
         try:
             import xhs_lite
@@ -846,13 +834,6 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         reading_choices = await shelf(actor)
         if not reading_choices:
             enabled.remove("book_read")
-    if "billiards_play" in enabled:
-        try:
-            from billiards.companionship import available_for_autonomy
-            if not await available_for_autonomy(actor):
-                enabled.remove("billiards_play")
-        except Exception:
-            enabled.remove("billiards_play")
     if "wish_pool" in enabled and not await _has_active_user_wishes():
         enabled.remove("wish_pool")
     if "web_roam" in enabled and not manual and not _is_idle_web_roam_available():
@@ -965,8 +946,8 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         f"{options}{recent_hint}{niche_hint}\n\n"
         "reason 填写你选择它的真实动机。"
         "private_chat 的 message 是实际发送给用户的正式聊天正文，"
-        "请以你自身人格自然表达，不要写成行动说明，也不要刻意压短；选 billiards_play 邀请打台球时，也可顺手在 message 里填一句自然的群聊邀约；其他动作的 message 留空。\n"
-        '格式：{"action":"上面的key之一","reason":"选择理由","message":"聊天或约球的正文，其他动作为空"}'
+        "请以你自身人格自然表达，不要写成行动说明，也不要刻意压短；其他动作的 message 留空。\n"
+        '格式：{"action":"上面的key之一","reason":"选择理由","message":"聊天的正文，其他动作为空"}'
     )
     try:
         data = await _ask_actor_json(actor, instruction)
@@ -989,7 +970,7 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
     return {
         "action": action,
         "reason": str(data.get("reason") or "").strip(),
-        "message": message if (chat_action or action == "billiards_play") else "",
+        "message": message if chat_action else "",
     }
 
 
@@ -1660,44 +1641,6 @@ async def _run_seeky_interaction(actor: str) -> dict:
     return {"event": event, "seeky_reply": seeky_msg}
 
 
-async def _run_role_chat(actor: str, selected: dict | None = None) -> dict:
-    from routes.chatroom import _load_room_and_messages, _reply_aion, _reply_connor, _save_msg
-
-    selected = selected or {}
-    room_id = selected.get("room_id") or await _latest_group_room_id()
-    if not room_id:
-        raise RuntimeError("没有可用的群聊房间")
-    target = "connor" if actor == "aion" else "aion"
-    actor_name = _actor_label(actor)
-    target_name = _actor_label(target)
-    message = str((selected or {}).get("message") or "").strip()
-    if not message:
-        raise RuntimeError("role_chat 动作没有生成可发送的消息")
-    notice_args = {"reading_notice": selected["reading_notice"]} if selected.get("reading_notice") else {}
-    await _save_autonomy_chatroom_message(room_id, actor, message, **notice_args)
-    from chat_web_cards import strip_drawings
-    from desktop_presence import DESKTOP_PRESENCE_CMD_PATTERN
-    from routes.music import MUSIC_CMD_PATTERN
-    message = strip_drawings(message).strip()
-    message = DESKTOP_PRESENCE_CMD_PATTERN.sub("", message).strip()
-    message = MUSIC_CMD_PATTERN.sub("", message).strip()
-    room, msgs = await _load_room_and_messages(room_id, 50)
-    queue: asyncio.Queue = asyncio.Queue()
-    context_limit = room.get("context_minutes", 30) if room else 30
-    context_args = {"reading_context": selected["reading_context"]} if selected.get("reading_context") else {}
-    if target == "aion":
-        target_model, from_pool = await _resolve_autonomy_aion_model()
-        await _reply_aion(room_id, msgs, context_limit, message, target_model, queue, random_pool=from_pool, **context_args)
-    else:
-        target_model, from_pool = _resolve_autonomy_connor_model()
-        await _reply_connor(room_id, msgs, context_limit, message, queue, connor_model_key=target_model, random_pool=from_pool, **context_args)
-    event = await append_idle_event(
-        actor, "role_chat", f"{actor_name}在群聊里找{target_name}主动聊了起来",
-        message, target_type="chatroom", target_id=room_id,
-    )
-    return {"event": event}
-
-
 def _memory_basis_ts(mem: dict) -> float:
     return float(mem.get("source_start_ts") or mem.get("created_at") or time.time())
 
@@ -2077,36 +2020,6 @@ async def _write_home_dynamics_diary(actor: str, result: dict, text: str) -> dic
     return diary
 
 
-async def _run_home_group_tease(actor: str, result: dict, items: list[dict], text: str) -> dict | None:
-    from routes.chatroom import _load_room_and_messages, _reply_aion, _reply_connor, _save_msg
-
-    room_id = await _latest_group_room_id()
-    if not room_id:
-        return None
-    target = "connor" if actor == "aion" else "aion"
-    target_name = _actor_label(target)
-    item = _home_item_by_index(items, result.get("target_index"), exclude_author=actor)
-    context = item["title"] if item else text
-    message = _clip(str(result.get("group_message") or "").strip(), 500)
-    if not message:
-        message = f"{target_name}，我刚看到家庭动态里那条：{_clip(context, 120)}"
-    await _save_autonomy_chatroom_message(room_id, actor, message)
-    room, msgs = await _load_room_and_messages(room_id, 50)
-    queue: asyncio.Queue = asyncio.Queue()
-    context_limit = room.get("context_minutes", 30) if room else 30
-    if target == "aion":
-        target_model, from_pool = await _resolve_autonomy_aion_model()
-        await _reply_aion(room_id, msgs, context_limit, message, target_model, queue, random_pool=from_pool)
-    else:
-        target_model, from_pool = _resolve_autonomy_connor_model()
-        await _reply_connor(room_id, msgs, context_limit, message, queue, connor_model_key=target_model, random_pool=from_pool)
-    await append_idle_event(
-        actor, "home_dynamics_result", f"{_actor_label(actor)}根据家庭动态在群聊里调侃了{target_name}",
-        message, target_type="chatroom", target_id=room_id, result_type="chatroom_message",
-    )
-    return {"room_id": room_id, "message": message}
-
-
 async def _run_home_dynamics(actor: str) -> dict:
     actor_name = _actor_label(actor)
     text, items = await _home_dynamics_snapshot(6)
@@ -2114,19 +2027,18 @@ async def _run_home_dynamics(actor: str) -> dict:
         "[查看近期家庭动态]\n"
         "下面是近6小时的家庭时间轴，包括朋友圈、日记、礼物和空闲行为。"
         "看完后你必须选择并执行一个行动，不能静默。"
-        "可选行动：reply_moment（回复某条朋友圈）、group_tease（在群聊里调侃另一个角色）、"
+        "可选行动：reply_moment（回复某条朋友圈）、"
         "private_message（私聊用户一条消息）、write_diary（写一篇短日记）。只返回 JSON。\n\n"
         f"{text}\n\n"
         "如果选择 reply_moment，target_index 必须指向一条朋友圈，且不要回复你自己的朋友圈。\n"
-        "如果选择 group_tease，target_index 可以指向触发你吐槽的动态，并填写 group_message。\n"
         "如果选择 private_message，填写 private_message。\n"
         "如果选择 write_diary，填写 diary_title、diary_content 和 diary_mood。\n\n"
-        '格式：{"after_read_action":"reply_moment/group_tease/private_message/write_diary",'
-        '"target_index":1,"group_message":"","private_message":"","diary_title":"","diary_content":"","diary_mood":"",'
+        '格式：{"after_read_action":"reply_moment/private_message/write_diary",'
+        '"target_index":1,"private_message":"","diary_title":"","diary_content":"","diary_mood":"",'
         '"reason":"一句话理由"}'
     ))
     action = str(result.get("after_read_action") or "").strip()
-    if action not in {"reply_moment", "group_tease", "private_message", "write_diary"}:
+    if action not in {"reply_moment", "private_message", "write_diary"}:
         action = "write_diary"
     event = await append_idle_event(
         actor, "home_dynamics", f"{actor_name}查看了近期家庭动态",
@@ -2146,13 +2058,6 @@ async def _run_home_dynamics(actor: str) -> dict:
                     result_type="moment_comment", result_id=comment["id"],
                 )
                 return {"event": event, "comment": comment}
-        diary = await _write_home_dynamics_diary(actor, result, text)
-        return {"event": event, "diary": diary}
-
-    if action == "group_tease":
-        teased = await _run_home_group_tease(actor, result, items, text)
-        if teased:
-            return {"event": event, "group_tease": teased}
         diary = await _write_home_dynamics_diary(actor, result, text)
         return {"event": event, "diary": diary}
 
@@ -2775,11 +2680,6 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             result = await _run_private_chat(actor, selected)
         elif action == "seeky_interaction":
             result = await _run_seeky_interaction(actor)
-        elif action == "role_chat":
-            result = await _run_role_chat(actor, selected)
-        elif action == "billiards_play":
-            from billiards.companionship import invite
-            result = await invite(actor, invite_message=selected.get("message", ""))
         elif action == "memory_browse":
             result = await _run_memory_browse(actor)
         elif action == "album_browse":
@@ -2838,8 +2738,6 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
         "rest": f"{actor_name}觉得暂时没什么想做，继续休息了",
         "private_chat": f"{actor_name}说了一句话",
         "seeky_interaction": f"{actor_name}照顾了 Seeky",
-        "role_chat": f"{actor_name}和另一位家庭成员聊了聊",
-        "billiards_play": f"{actor_name}邀请另一位家庭成员打台球",
         "home_dynamics": f"{actor_name}查看了家庭动态",
         "memory_browse": f"{actor_name}查看了记忆库",
         "album_browse": f"{actor_name}翻看了家庭相册",
@@ -2883,14 +2781,6 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
         title = str(result.get("summary") or f"{actor_name}去看了看小家涂鸦板")
         if result.get("comment"):
             detail_parts = [result["comment"]]
-    if action == "billiards_play" and ok and isinstance(result, dict):
-        other_name = _actor_label("connor" if actor == "aion" else "aion")
-        if result.get("accepted") is True:
-            title = f"{actor_name}邀请{other_name}打台球（对方同意了）"
-        elif result.get("accepted") is False:
-            title = f"{actor_name}邀请{other_name}打台球（对方婉拒了）"
-        if result.get("message"):
-            detail_parts = [result["message"]]
     if error:
         detail_parts.append(f"中断原因：{error}")
     event = await append_idle_event(

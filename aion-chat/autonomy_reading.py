@@ -159,10 +159,9 @@ def _excerpt_context(choice, result, body, start, previous_text, peer_note):
 
 
 async def read_one(actor, choice):
-    from autonomy import _actor_label, _ask_actor_json, _latest_group_room_id, _run_role_chat, _save_private_message
+    from autonomy import _actor_label, _ask_actor_json, _save_private_message
 
     bid, ch, index = choice['book_id'], choice['chapter_index'], choice['segment']
-    peer = 'connor' if actor == 'aion' else 'aion'
     await books._refresh_unread_segments(bid, ch)
     lock = books._annotating_locks.setdefault(f'{bid}:{ch}:{index}', asyncio.Lock())
     async with lock:
@@ -184,8 +183,6 @@ async def read_one(actor, choice):
         paragraphs = json.loads(row['paragraphs'])
         start, end = seg['start_p'], seg['end_p']
         memories, previous_text = await _previous_notes(actor, choice, index)
-        peer_name = _actor_label(peer)
-        group_room = await _latest_group_room_id()
         prompt = (
             f"你独自翻开《{choice['title']}》，作者 {choice['author'] or '未知作者'}。"
             f"这是第{ch+1}章《{choice['chapter']}》第{index+1}/{len(segments)}段。\n"
@@ -194,7 +191,6 @@ async def read_one(actor, choice):
             + build_annotate_text(paragraphs, start, end, seg) + '\n'
             + '有感触的地方可以留批注，用自己的口吻写一小段读后感。读完可以安静收书（none）、'
             + f"在最后活跃的聊天窗口对{_actor_label('user')}说句话（private）"
-            + (f"或在家庭群里 @{peer_name}（group）" if group_room else '')
             + '。想聊就写下要发的话和对应的一两句原文。只返回 JSON：'
               '{"annotations":[{"p":段落编号,"type":"批注","text":"感想"}],"summary":"读后感",'
               '"share":"none","message":"","quotes":[]}'
@@ -211,25 +207,13 @@ async def read_one(actor, choice):
 
     message = str(response.get('message') or '').strip()
     share = response.get('share')
-    if not message or share not in ('group', 'private'):
+    if not message or share != 'private':
         return reading
     chapter_title = re.sub(r'^\s*第[\d零〇一二两三四五六七八九十百千]+章[\s：:、.．—-]*', '', choice['chapter'] or '').strip()
     chapter_label = f'第{ch + 1}章' + (f'「{chapter_title}」' if chapter_title else '')
     notice = f"{_actor_label(actor)} 刚读完《{choice['title']}》{chapter_label}（第{index + 1}/{len(segments)}段）"
     try:
-        if share == 'private':
-            sent = await _save_private_message(actor, message, reading_notice=notice)
-        elif group_room:
-            if f'@{peer_name}' not in message:
-                message = f'@{peer_name} {message}'
-            peer_note = next((n['summary'] for n in notes if n['segment_index'] == index
-                              and (n['annotator'] or 'aion') == peer and peer in readers[index]), '')
-            context = _excerpt_context(choice, {**result, 'quotes': response.get('quotes')},
-                                       segment_paragraphs(paragraphs, seg), start, previous_text, peer_note)
-            sent = await _run_role_chat(actor, {'message': message, 'reading_context': context,
-                                                'reading_notice': notice, 'room_id': group_room})
-        else:
-            sent = None
+        sent = await _save_private_message(actor, message, reading_notice=notice)
         reading['shared'] = bool(sent)
     except Exception as exc:
         reading['share_error'] = f'已保存阅读，分享未完成：{exc}'

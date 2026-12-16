@@ -226,11 +226,6 @@ async def lifespan(app: FastAPI):
     agy_update_task = asyncio.create_task(agy_update_loop())
     security_access_service.start(manager.broadcast)
     try:
-        from billiards.service import get_service as billiards_service
-        await billiards_service().start()
-    except Exception as exc:
-        print(f"[billiards] recovery skipped: {type(exc).__name__}")
-    try:
         yield
     finally:
         await shutdown_antigravity_acp()
@@ -239,11 +234,6 @@ async def lifespan(app: FastAPI):
         await stop_sentinel_dispatch()
         await kitchen_sentinel.stop()
         await post_sentinel.stop()
-        try:
-            from billiards.service import get_service as billiards_service
-            await billiards_service().stop()
-        except Exception:
-            pass
         try:
             await security_access_service.stop()
             await openclaw_weixin_runtime.stop()
@@ -370,14 +360,6 @@ app.include_router(rps_router)
 app.include_router(doudizhu_routes.router)
 app.include_router(table_games_routes.router)
 app.include_router(undercover_routes.router)
-# Optional game: failures must not prevent the rest of the home from starting.
-try:
-    from billiards.routes import install as install_billiards
-    install_billiards(app)
-    from asset_manifest import enable_billiards_assets
-    enable_billiards_assets()
-except Exception as exc:
-    print(f"[billiards] module unavailable: {type(exc).__name__}")
 app.include_router(seeky_routes.router)
 app.include_router(wallet_routes.router)
 app.include_router(health_routes.router)

@@ -17,7 +17,7 @@ class GameInvitePromptTests(unittest.IsolatedAsyncioTestCase):
             for who in ('aion', 'connor'):
                 prompt = '\n'.join(await capabilities.build_capability_prompt_items('测试月亮', who=who))
                 self.assertIn('测试月亮', prompt)
-                self.assertIn('[小游戏：桌球]', prompt)
+                self.assertNotIn('[小游戏：桌球]', prompt)
                 self.assertIn('[小游戏：斗地主]', prompt)
                 self.assertIn('[小游戏：德州扑克]', prompt)
                 self.assertIn('[小游戏：吹牛骰子]', prompt)
@@ -52,8 +52,8 @@ class GameInviteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_both_private_chats_and_group_save_ordered_invites_once(self):
         from context_builder import render_merged_timeline
-        cases = [('private','private','aion','桌球'), ('chatroom','companion','connor','斗地主'),
-                 ('chatroom','group','aion','斗地主'), ('chatroom','group','connor','台球'),
+        cases = [('private','private','aion','谁是卧底'), ('chatroom','companion','connor','斗地主'),
+                 ('chatroom','group','aion','斗地主'), ('chatroom','group','connor','吹牛骰子'),
                  ('private','private','aion','德州扑克'), ('chatroom','companion','connor','吹牛骰子')]
         for index, (scope, source, actor, game) in enumerate(cases):
             saved = AsyncMock()
@@ -66,7 +66,7 @@ class GameInviteTests(unittest.IsolatedAsyncioTestCase):
             message = saved.call_args.args[0]
             self.assertIn({'type': 'system_notice_order', 'after_msg_id': f'reply-{index}'}, message['attachments'])
             self.assertIn({'type': 'system_model_context'}, message['attachments'])
-            self.assertEqual(message['attachments'][0]['game'], '桌球' if game == '台球' else game)
+            self.assertEqual(message['attachments'][0]['game'], game)
             history = render_merged_timeline([{**message, 'sender':'system', 'source':'group'}], actor)
             self.assertIn('邀请测试月亮', json.dumps(history, ensure_ascii=False))
         async with aiosqlite.connect(self.path) as db:
@@ -78,6 +78,7 @@ class GameInviteTests(unittest.IsolatedAsyncioTestCase):
         kwargs = dict(source_type='private', source_id='private', sender='aion', source_msg_id='reply')
         await self.invites.process_game_invites('[小游戏:象棋]', **kwargs)
         await self.invites.process_game_invites('[小游戏:桌球]', **{**kwargs, 'sender':'user'})
+        await self.invites.process_game_invites("[小游戏:桌球][小游戏:台球]", **kwargs)
         self.enabled.return_value = False
         self.assertEqual(await self.invites.process_game_invites('好呀[小游戏:斗地主]', **kwargs), '好呀')
         self.broadcast.assert_not_awaited()

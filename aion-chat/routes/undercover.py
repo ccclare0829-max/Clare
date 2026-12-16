@@ -11,8 +11,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 import undercover
-from billiards.companionship import spoken_text
-from billiards.reports import save_chat_card
+from table_shared import spoken_text
+from table_shared import save_chat_card
 from config import DATA_DIR, DEFAULT_MODEL
 from game_seeky import (
     build_seeky_game_messages,

@@ -13,13 +13,6 @@ from config import BASE_DIR, PUBLIC_DIR
 _LOCK = Lock()
 _CACHED_SIGNATURE: tuple[tuple[str, int, int], ...] | None = None
 _CACHED_MANIFEST: dict | None = None
-_BILLIARDS_ENABLED = False
-
-
-def enable_billiards_assets():
-    """Advertise optional assets only after their HTTP routes were installed."""
-    global _BILLIARDS_ENABLED
-    _BILLIARDS_ENABLED = True
 
 _DOCUMENT_ROUTES = {
     "/": "home.html",
@@ -82,9 +75,6 @@ def _iter_client_assets():
     lounge = lounge if lounge.is_file() else static_dir / "playground.html"
     if lounge.is_file():
         yield "/playground", lounge, "document"
-    pool = BASE_DIR / "billiards" / "static"
-    if _BILLIARDS_ENABLED and (pool / "index.html").is_file():
-        yield "/billiards", pool / "index.html", "document"
     for route, filename in _DOCUMENT_ROUTES.items():
         path = static_dir / filename
         if path.is_file():
@@ -98,10 +88,7 @@ def _iter_client_assets():
             # before Android can activate the updated frontend.
             yield "/static/" + path.relative_to(static_dir).as_posix(), path, "audio"
 
-    for directory, prefix in ((BASE_DIR / "entertainment", "/entertainment-assets/"),
-                              (pool, "/billiards-assets/")):
-        if directory == pool and not _BILLIARDS_ENABLED:
-            continue
+    for directory, prefix in ((BASE_DIR / "entertainment", "/entertainment-assets/"),):
         for path in directory.rglob("*"):
             if not path.is_file():
                 continue

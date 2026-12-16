@@ -8,7 +8,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from billiards.reports import last_active_window
+from table_shared import last_active_window
 from config import DEFAULT_MODEL
 from database import get_db
 from phone_screen import freeze_phone_screen

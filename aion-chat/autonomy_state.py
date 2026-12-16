@@ -25,9 +25,6 @@ MAX_STATE_CHARS = 800
 ACTION_IDS = (
     "rest",
     "private_chat",
-    "role_chat",
-    "peer_dm",
-    "billiards_play",
     "home_dynamics",
     "memory_browse",
     "album_browse",
@@ -42,7 +39,7 @@ ACTION_IDS = (
     "seeky_interaction",
     "wish_pool",
 )
-DEFAULT_OFF_ACTIONS = {"album_browse", "book_read", "board_check", "board_visit", "billiards_play"}
+DEFAULT_OFF_ACTIONS = {"album_browse", "book_read", "board_check", "board_visit"}
 
 _AUTONOMY_WAKE_ACTOR = ContextVar("autonomy_wake_actor", default="")
 

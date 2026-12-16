@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {renderSystemNoticeContent, openMiniGame} = require('./static/system-notice-ui.js');
-const {render: renderGameCard} = require('./billiards/static/result-card.js');
+const {render: renderGameCard} = require('./static/table-result-card.js');
 
 test('game scoreboard preserves multiple winners, amounts and escaped names', () => {
   const html = renderGameCard([{type:'doudizhu_result', outcome:'农民方获胜', balanceLabel:'剩余手牌', rows:[
@@ -82,7 +82,7 @@ test('ordinary system notices remain one escaped text line', () => {
 });
 
 test('mini game invites link only to supported game lobbies and escape actor names', () => {
-  for (const [game, url] of [['桌球', '/billiards'], ['斗地主', '/doudizhu'],
+  for (const [game, url] of [['斗地主', '/doudizhu'],
     ['德州扑克', '/texas-holdem'], ['吹牛骰子', '/liars-dice']]) {
     const html = renderSystemNoticeContent('游戏邀请', {attachments: [
       {type: 'mini_game_invite', game, actor_name: '星<野>'},
@@ -104,18 +104,18 @@ test('mini game buttons use the retained app page or the standalone game lobby',
   const event = {preventDefault() {}, stopPropagation() {}};
   try {
     globalThis.window = {openSubPage: url => opened.push(url)};
-    openMiniGame(event, '桌球');
+    openMiniGame(event, '谁是卧底');
     openMiniGame(event, '德州扑克');
     globalThis.window = {parent: {openSubPage: url => opened.push(url)}};
     openMiniGame(event, '斗地主');
     openMiniGame(event, '吹牛骰子');
     globalThis.window = {location: {}, parent: null};
     globalThis.window.parent = globalThis.window;
-    openMiniGame(event, '桌球');
-    assert.equal(window.location.href, '/billiards');
-    assert.deepEqual(opened, ['/billiards', '/texas-holdem', '/doudizhu', '/liars-dice']);
+    openMiniGame(event, '谁是卧底');
+    assert.equal(window.location.href, '/undercover');
+    assert.deepEqual(opened, ['/undercover', '/texas-holdem', '/doudizhu', '/liars-dice']);
     openMiniGame(event, 'unknown');
-    assert.equal(window.location.href, '/billiards');
+    assert.equal(window.location.href, '/undercover');
   } finally {
     if (original === undefined) delete globalThis.window;
     else globalThis.window = original;

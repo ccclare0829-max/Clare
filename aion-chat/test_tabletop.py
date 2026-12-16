@@ -427,7 +427,7 @@ class TableReportTests(unittest.IsolatedAsyncioTestCase):
         import database
         import tabletop_wallet as money
         from routes import table_games as api
-        from billiards.reports import last_active_window
+        from table_shared import last_active_window
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         path = Path(self.temp.name) / 'reports.db'
