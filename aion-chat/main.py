@@ -259,6 +259,13 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
+# Keep the default route order. In detached mode page decorators target
+# a separate router that is never included in the application.
+from os import getenv
+from fastapi import APIRouter
+serve_legacy_pages = getenv("AION_SERVE_LEGACY_PAGES", "1") != "0"
+legacy_pages = app if serve_legacy_pages else APIRouter()
+
 # 维修室 owns its routes and independent worker; companion chat is unchanged.
 from repair_routes import router as repair_router
 app.include_router(repair_router)
@@ -301,7 +308,8 @@ app.add_middleware(SecurityAccessMiddleware, service=security_access_service)
 
 # 静态文件
 mimetypes.add_type("application/vnd.android.package-archive", ".apk")
-app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+if serve_legacy_pages:
+    app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 app.mount("/entertainment-assets", StaticFiles(directory=str(BASE_DIR / "entertainment"), check_dir=False), name="entertainment-assets")
 # 更具体的相册挂载必须在 /uploads 之前；URL 兼容聊天附件，磁盘目录独立。
 app.mount("/uploads/album", StaticFiles(directory=str(ALBUM_IMAGES_DIR)), name="album-images")
@@ -311,7 +319,8 @@ app.mount("/songs", StaticFiles(directory=str(SONGS_DIR)), name="songs")
 app.mount("/cr-uploads", StaticFiles(directory=str(CODEX_UPLOADS_DIR)), name="cr-uploads")
 app.mount("/public", StaticFiles(directory=str(PUBLIC_DIR)), name="public")
 app.mount("/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
-app.mount("/aion-pet", StaticFiles(directory=str(BASE_DIR.parent / "AionPet")), name="aion-pet")
+if serve_legacy_pages:
+    app.mount("/aion-pet", StaticFiles(directory=str(BASE_DIR.parent / "AionPet")), name="aion-pet")
 
 # 路由
 app.include_router(chat.router)
@@ -402,64 +411,64 @@ async def client_assets():
 
 
 # 页面
-@app.get('/kitchen')
+@legacy_pages.get('/kitchen')
 async def kitchen_page():
     return FileResponse(BASE_DIR / 'static' / 'kitchen.html', headers={'Cache-Control': 'no-cache, no-store'})
 
 
-@app.get("/")
+@legacy_pages.get("/")
 async def home():
     return FileResponse(BASE_DIR / "static" / "home.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/chat")
+@legacy_pages.get("/chat")
 async def chat_page():
     return FileResponse(BASE_DIR / "static" / "chat.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/toys")
-@app.get("/whisper")
+@legacy_pages.get("/toys")
+@legacy_pages.get("/whisper")
 async def whisper_page():
     return FileResponse(BASE_DIR / "static" / "whisper.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/toys/sosexy")
-@app.get("/whisper/sosexy")
+@legacy_pages.get("/toys/sosexy")
+@legacy_pages.get("/whisper/sosexy")
 async def sosexy_toy_page():
     return FileResponse(BASE_DIR / "static" / "toy-sosexy.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/toys/ankni")
+@legacy_pages.get("/toys/ankni")
 async def ankni_toy_page():
     return FileResponse(BASE_DIR / "static" / "toy-ankni.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/toys/svakom")
-@app.get("/whisper/svakom")
+@legacy_pages.get("/toys/svakom")
+@legacy_pages.get("/whisper/svakom")
 async def svakom_toy_page():
     return FileResponse(BASE_DIR / "static" / "toy-svakom.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/album")
+@legacy_pages.get("/album")
 async def album_page():
     return FileResponse(BASE_DIR / "static" / "album.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/music-station")
+@legacy_pages.get("/music-station")
 async def music_station_page():
     return FileResponse(BASE_DIR / "static" / "music-station.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/music-box")
+@legacy_pages.get("/music-box")
 async def music_box_page():
     return FileResponse(BASE_DIR / "static" / "music-box.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/taobao")
+@legacy_pages.get("/taobao")
 async def taobao_page():
     return FileResponse(BASE_DIR / "static" / "taobao.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/settings")
+@legacy_pages.get("/settings")
 async def settings_page():
     return FileResponse(BASE_DIR / "static" / "settings.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/usage")
+@legacy_pages.get("/usage")
 async def usage_page():
     return FileResponse(BASE_DIR / "static" / "usage.html", headers={"Cache-Control": "no-store"})
 
@@ -480,167 +489,167 @@ async def refresh_usage(source: Literal["agy", "codex"]):
     await monitor.refresh()
     return JSONResponse(monitor.snapshot, headers={"Cache-Control": "no-store"})
 
-@app.get("/tts-test")
+@legacy_pages.get("/tts-test")
 async def tts_test_page():
     return FileResponse(BASE_DIR / "static" / "tts-test.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/lounge-friends")
+@legacy_pages.get("/lounge-friends")
 async def lounge_friends_page():
     if not live_chat_enabled():
         return RedirectResponse("/lounge-board", status_code=307)
     return FileResponse(BASE_DIR / "static" / "lounge-friends.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/capabilities")
+@legacy_pages.get("/capabilities")
 async def capabilities_page():
     return FileResponse(BASE_DIR / "static" / "capabilities.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/english-corner")
+@legacy_pages.get("/english-corner")
 async def english_corner_page():
     return FileResponse(BASE_DIR / "static" / "english-corner.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/app-supervision")
+@legacy_pages.get("/app-supervision")
 async def app_supervision_page():
     return FileResponse(BASE_DIR / "static" / "app-supervision.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/worldbook")
+@legacy_pages.get("/worldbook")
 async def worldbook_page():
     return FileResponse(BASE_DIR / "static" / "worldbook.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/memory")
+@legacy_pages.get("/memory")
 async def memory_page():
     return FileResponse(BASE_DIR / "static" / "memory.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/user-profile")
+@legacy_pages.get("/user-profile")
 async def user_profile_page():
     return FileResponse(BASE_DIR / "static" / "user-profile.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/memory-compression")
+@legacy_pages.get("/memory-compression")
 async def memory_compression_page():
     return FileResponse(BASE_DIR / "static" / "memory-compression.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/schedule")
+@legacy_pages.get("/schedule")
 async def schedule_page():
     return FileResponse(BASE_DIR / "static" / "schedule.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/camera")
+@legacy_pages.get("/camera")
 async def camera_page():
     return FileResponse(BASE_DIR / "static" / "camera.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/monitor-logs")
+@legacy_pages.get("/monitor-logs")
 async def monitor_logs_page():
     return FileResponse(BASE_DIR / "static" / "monitor-logs.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/location")
+@legacy_pages.get("/location")
 async def location_page():
     return FileResponse(BASE_DIR / "static" / "location.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/heart-whispers")
+@legacy_pages.get("/heart-whispers")
 async def heart_whispers_page():
     return FileResponse(BASE_DIR / "static" / "heart-whispers.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/moments")
+@legacy_pages.get("/moments")
 async def moments_page():
     return FileResponse(BASE_DIR / "static" / "moments.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/diary")
+@legacy_pages.get("/diary")
 async def diary_page():
     return FileResponse(BASE_DIR / "static" / "diary.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/activity-logs")
+@legacy_pages.get("/activity-logs")
 async def activity_logs_page():
     return FileResponse(BASE_DIR / "static" / "activity-logs.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/family-dynamics")
+@legacy_pages.get("/family-dynamics")
 async def family_dynamics_page():
     return FileResponse(BASE_DIR / "static" / "family-dynamics.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/reading")
+@legacy_pages.get("/reading")
 async def reading_page():
     return FileResponse(BASE_DIR / "static" / "reading.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/theater")
+@legacy_pages.get("/theater")
 async def theater_page():
     return FileResponse(BASE_DIR / "static" / "theater.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/date-theater")
+@legacy_pages.get("/date-theater")
 async def date_theater_page():
     return FileResponse(BASE_DIR / "static" / "date_theater.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/gift")
+@legacy_pages.get("/gift")
 async def gift_page():
     return FileResponse(BASE_DIR / "static" / "gift.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/wallpaper")
+@legacy_pages.get("/wallpaper")
 async def wallpaper_page():
     return FileResponse(BASE_DIR / "static" / "wallpaper.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/playground")
+@legacy_pages.get("/playground")
 async def playground_page():
     lobby = BASE_DIR / "entertainment" / "lobby.html"
     return FileResponse(lobby if lobby.is_file() else BASE_DIR / "static" / "playground.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/playground/explore")
+@legacy_pages.get("/playground/explore")
 async def playground_explore_page():
     return FileResponse(BASE_DIR / "static" / "playground.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/doudizhu")
+@legacy_pages.get("/doudizhu")
 async def doudizhu_page():
     return FileResponse(BASE_DIR / "static" / "doudizhu.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/liars-dice")
-@app.get("/texas-holdem")
+@legacy_pages.get("/liars-dice")
+@legacy_pages.get("/texas-holdem")
 async def table_games_page():
     return FileResponse(BASE_DIR / "static" / "table-games.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/undercover")
+@legacy_pages.get("/undercover")
 async def undercover_page():
     return FileResponse(BASE_DIR / "static" / "undercover.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/seeky")
+@legacy_pages.get("/seeky")
 async def seeky_page():
     return FileResponse(BASE_DIR / "static" / "seeky.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/wishes")
+@legacy_pages.get("/wishes")
 async def wishes_page():
     return FileResponse(BASE_DIR / "static" / "wishes.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/doodle-board")
+@legacy_pages.get("/doodle-board")
 async def doodle_board_page():
     return FileResponse(BASE_DIR / "static" / "doodle-board.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/image-studio")
+@legacy_pages.get("/image-studio")
 async def image_studio_page():
     return FileResponse(BASE_DIR / "static" / "image-studio.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/xhs-lite")
+@legacy_pages.get("/xhs-lite")
 async def xhs_lite_page():
     return FileResponse(BASE_DIR / "static" / "xhs-lite.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/xhs-lite-logs")
+@legacy_pages.get("/xhs-lite-logs")
 async def xhs_lite_logs_page():
     return FileResponse(BASE_DIR / "static" / "xhs-lite-logs.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/health")
+@legacy_pages.get("/health")
 async def health_page():
     return FileResponse(BASE_DIR / "static" / "health.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/hug")
+@legacy_pages.get("/hug")
 async def hug_page():
     return FileResponse(BASE_DIR / "static" / "hug.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/pet")
+@legacy_pages.get("/pet")
 async def pet_page():
     return FileResponse(BASE_DIR / "static" / "pet.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 # PWA：Service Worker 必须从根路径提供，作用域才能覆盖所有页面
-@app.get("/sw.js")
+@legacy_pages.get("/sw.js")
 async def service_worker():
     return FileResponse(BASE_DIR / "static" / "sw.js", media_type="application/javascript")
 
-@app.get("/manifest.json")
+@legacy_pages.get("/manifest.json")
 async def manifest():
     return FileResponse(BASE_DIR / "static" / "manifest.json", media_type="application/manifest+json")
 
