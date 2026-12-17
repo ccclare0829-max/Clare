@@ -9,7 +9,6 @@
 
 import io, wave, time, threading, asyncio
 import numpy as np
-import sounddevice as sd
 import httpx
 import webrtcvad
 
@@ -261,6 +260,7 @@ class VoiceWakeup:
 
     def _main_loop(self):
         try:
+            import sounddevice as sd
             stream = sd.InputStream(
                 samplerate=SAMPLE_RATE, channels=CHANNELS,
                 dtype="int16", blocksize=VAD_FRAME_SIZE
