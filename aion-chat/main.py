@@ -322,6 +322,10 @@ app.mount("/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="scr
 if serve_legacy_pages:
     app.mount("/aion-pet", StaticFiles(directory=str(BASE_DIR.parent / "AionPet")), name="aion-pet")
 
+# 新版前端使用独立目录和 /modern 路径；旧 static 与首页保持不变。
+from routes.modern_frontend import mount_modern_frontend
+mount_modern_frontend(app, BASE_DIR)
+
 # 路由
 app.include_router(chat.router)
 app.include_router(system_logs_router)
